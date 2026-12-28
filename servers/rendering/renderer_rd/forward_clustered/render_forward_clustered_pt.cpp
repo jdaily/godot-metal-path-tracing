@@ -56,6 +56,10 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 	}
 	bool is_reflection_probe = p_render_data->reflection_probe.is_valid();
 
+	// A viewport can switch from a denoised frame to raster without
+	// reallocating its buffers. Do not present the previous upscaled image.
+	rb->set_temporal_upscaler_override(false);
+	rb->set_upscaler_ready(false);
 	const bool use_rt = !is_reflection_probe && p_render_data->environment.is_valid() &&
 			RendererEnvironmentStorage::get_singleton()->environment_get_pathtracing_enabled(p_render_data->environment) &&
 			_setup_rt();
@@ -100,8 +104,6 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 	bool using_taa = rb->get_use_taa();
 
 	Scale3DMode scale_type = _resolve_scale_3d_mode(rb);
-	rb->set_temporal_upscaler_override(false);
-	rb->set_upscaler_ready(false);
 #ifdef METAL_MFXDENOISED_ENABLED
 	if (p_render_data->environment.is_valid() && RD::get_singleton()->has_feature(RD::SUPPORTS_METALFX_DENOISED)) {
 		if (RendererEnvironmentStorage::get_singleton()->environment_get_pathtracing_denoiser(p_render_data->environment) == RSE::PT_DENOISER_METALFX) {
