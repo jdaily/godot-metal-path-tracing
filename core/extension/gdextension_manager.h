@@ -69,7 +69,7 @@ private:
 
 public:
 	LoadStatus load_extension(const String &p_path);
-	LoadStatus load_extension_from_function(const String &p_path, GDExtensionConstPtr<const GDExtensionInitializationFunction> p_init_func);
+	LoadStatus load_extension_from_function(const String &p_path, GDExtensionPtr<const GDExtensionInitializationFunction> p_init_func);
 	LoadStatus load_extension_with_loader(const String &p_path, const Ref<GDExtensionLoader> &p_loader);
 	LoadStatus reload_extension(const String &p_path);
 	LoadStatus unload_extension(const String &p_path);
@@ -88,7 +88,7 @@ public:
 	void untrack_instance_binding(void *p_token, Object *p_object);
 #endif
 
-	static GDExtensionManager *get_singleton();
+	static GDExtensionManager *get_singleton() { return singleton; }
 
 	void load_extensions();
 	void reload_extensions();

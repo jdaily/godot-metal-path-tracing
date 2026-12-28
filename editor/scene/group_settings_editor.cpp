@@ -315,7 +315,7 @@ void GroupSettingsEditor::update_groups() {
 
 		item->set_text(1, groups_cache[E]);
 		item->set_editable(1, true);
-		item->add_button(2, get_editor_theme_icon(SNAME("Remove")));
+		item->add_button(2, get_editor_theme_icon(SNAME("Remove")), -1, false, TTRC("Remove Group"));
 		item->set_selectable(2, false);
 	}
 
@@ -528,7 +528,7 @@ GroupSettingsEditor::GroupSettingsEditor() {
 	hbc->add_child(add_button);
 
 	MarginContainer *mc = memnew(MarginContainer);
-	mc->set_theme_type_variation("NoBorderHorizontalBottomWide");
+	mc->set_theme_type_variation("NoBorderBottomWideWindow");
 	mc->set_v_size_flags(SIZE_EXPAND_FILL);
 	add_child(mc);
 

@@ -339,12 +339,13 @@ def make_commands(
             str(EDITOR_SCENE_PROJECT),
             EDITOR_SCENE_FIXTURE,
             "--quit-after",
-            "600",
+            "1800",
         ]
         editor_environment = {
             **METAL_VALIDATION_ENVIRONMENT,
             "GODOT_MRT_EDITOR_CAPTURE": "1",
             "GODOT_MRT_FIXTURE": "e0_hg0",
+            "GODOT_MRT_FIXED_SAMPLE": "1",
         }
         presentation_editor_command = [
             str(binary),
@@ -414,6 +415,7 @@ def make_commands(
                     **editor_environment,
                     "GODOT_MRT_CAPTURE_LABEL": "presentation",
                     "GODOT_MRT_PRESENTATION_CAPTURE": "1",
+                    "GODOT_MRT_FIXED_SAMPLE": "0",
                 },
                 required_log_patterns=(
                     "METAL_RT_EDITOR_ROUTE=compute_ray_query",

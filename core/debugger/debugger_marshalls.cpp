@@ -28,6 +28,8 @@
 /* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
 /**************************************************************************/
 
+#ifdef DEBUG_ENABLED
+
 #include "debugger_marshalls.h"
 
 #include "core/io/marshalls.h"
@@ -62,7 +64,7 @@ bool DebuggerMarshalls::ScriptStackDump::deserialize(const Array &p_arr) {
 	return true;
 }
 
-Array DebuggerMarshalls::ScriptStackVariable::serialize(int max_size) {
+Array DebuggerMarshalls::ScriptStackVariable::serialize(int p_max_size) {
 	Array arr = { name, type, value.get_type() };
 
 	Variant var = value;
@@ -76,7 +78,7 @@ Array DebuggerMarshalls::ScriptStackVariable::serialize(int max_size) {
 		ERR_PRINT("Failed to encode variant.");
 	}
 
-	if (len > max_size) {
+	if (len > p_max_size) {
 		arr.push_back(Variant());
 	} else {
 		arr.push_back(var);
@@ -191,7 +193,7 @@ String DebuggerMarshalls::parse_type_from_variant(const Variant &p_variant) {
 			const ScriptInstance *script_instance = obj->get_script_instance();
 
 			if (script_instance) {
-				Ref<Script> script = script_instance->get_script();
+				Ref<Script> script(script_instance->get_script());
 				if (script.is_valid()) {
 					name = script->get_global_name();
 				}
@@ -205,3 +207,5 @@ String DebuggerMarshalls::parse_type_from_variant(const Variant &p_variant) {
 
 	return name;
 }
+
+#endif // DEBUG_ENABLED

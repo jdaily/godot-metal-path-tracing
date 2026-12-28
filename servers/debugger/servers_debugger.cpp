@@ -28,6 +28,8 @@
 /* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
 /**************************************************************************/
 
+#ifdef DEBUG_ENABLED
+
 #include "servers_debugger.h"
 
 #include "core/config/engine.h"
@@ -395,9 +397,7 @@ void ServersDebugger::initialize() {
 }
 
 void ServersDebugger::deinitialize() {
-	if (singleton) {
-		memdelete(singleton);
-	}
+	memdelete(singleton);
 }
 
 Error ServersDebugger::_capture(void *p_user, const String &p_cmd, const Array &p_data, bool &r_captured) {
@@ -538,3 +538,5 @@ ServersDebugger::~ServersDebugger() {
 	EngineDebugger::unregister_message_capture("servers");
 	singleton = nullptr;
 }
+
+#endif // DEBUG_ENABLED

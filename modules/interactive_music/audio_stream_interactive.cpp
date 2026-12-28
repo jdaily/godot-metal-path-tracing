@@ -33,6 +33,8 @@
 #include "core/config/engine.h"
 #include "core/math/math_funcs.h"
 #include "core/object/class_db.h"
+#include "servers/audio/audio_driver.h"
+#include "servers/audio/audio_server.h"
 
 AudioStreamInteractive::AudioStreamInteractive() {
 }
@@ -42,10 +44,6 @@ Ref<AudioStreamPlayback> AudioStreamInteractive::instantiate_playback() {
 	playback_transitioner.instantiate();
 	playback_transitioner->stream = Ref<AudioStreamInteractive>(this);
 	return playback_transitioner;
-}
-
-String AudioStreamInteractive::get_stream_name() const {
-	return "Transitioner";
 }
 
 void AudioStreamInteractive::set_clip_count(int p_count) {
@@ -197,8 +195,16 @@ void AudioStreamInteractive::_set_transitions(const Dictionary &p_transitions) {
 Dictionary AudioStreamInteractive::_get_transitions() const {
 	Vector<Vector2i> keys;
 
-	for (const KeyValue<TransitionKey, Transition> &K : transition_map) {
-		keys.push_back(Vector2i(K.key.from_clip, K.key.to_clip));
+	for (const KeyValue<TransitionKey, Transition> &kv : transition_map) {
+		const bool is_from_clip_stale = kv.key.from_clip != static_cast<uint32_t>(CLIP_ANY) && kv.key.from_clip >= static_cast<uint32_t>(clip_count);
+		const bool is_to_clip_stale = kv.key.to_clip != static_cast<uint32_t>(CLIP_ANY) && kv.key.to_clip >= static_cast<uint32_t>(clip_count);
+		if (is_from_clip_stale || is_to_clip_stale) {
+			// Stale transition; just ignore it here.
+			// TODO Long term this could be filtered in set_clip_count instead,
+			//      but that needs undo/redo integration.
+			continue;
+		}
+		keys.push_back(Vector2i(kv.key.from_clip, kv.key.to_clip));
 	}
 	keys.sort();
 	Dictionary ret;
@@ -431,6 +437,10 @@ void AudioStreamInteractive::_validate_property(PropertyInfo &r_property) const 
 
 	if (Engine::get_singleton()->is_editor_hint() && prop == "initial_clip") {
 #ifdef TOOLS_ENABLED
+		if (get_clip_count() == 0) {
+			// Hide property since there's no clip to choose from.
+			r_property.usage = PROPERTY_USAGE_NO_EDITOR;
+		}
 		r_property.hint_string = _get_streams_hint();
 #endif
 	} else if (prop.begins_with("clip_") && prop != "clip_count") {
@@ -819,14 +829,10 @@ void AudioStreamPlaybackInteractive::_queue(int p_to_clip_index, bool p_is_auto_
 			filler_end = filler_state.stream->get_length();
 		}
 
-		if (!filler_state.stream->has_loop()) {
-			src_no_loop = true;
-		}
-
 		if (transition.fade_mode == AudioStreamInteractive::FADE_DISABLED || transition.fade_mode == AudioStreamInteractive::FADE_OUT) {
 			// No fading, immediately start at full volume.
-			to_state.fade_volume = 0.0;
-			to_state.fade_speed = 1.0; //start at full volume, as filler is meant as a transition.
+			to_state.fade_volume = 1.0; //start at full volume, as filler is meant as a transition.
+			to_state.fade_speed = 0.0;
 		} else {
 			// Fade enable, prepare fade.
 			to_state.fade_volume = 0.0;
@@ -845,9 +851,9 @@ void AudioStreamPlaybackInteractive::_queue(int p_to_clip_index, bool p_is_auto_
 			to_state.fade_volume = 0.0;
 			to_state.fade_speed = fade_speed;
 		}
-
-		to_state.auto_advance = auto_advance_to;
 	}
+
+	to_state.auto_advance = auto_advance_to;
 }
 
 void AudioStreamPlaybackInteractive::seek(double p_time) {
@@ -888,12 +894,19 @@ void AudioStreamPlaybackInteractive::_mix_internal(int p_frames) {
 		mix_buffer[i] = AudioFrame(0, 0);
 	}
 
+	bool any_active = false;
 	for (int i = 0; i < stream->clip_count; i++) {
 		if (!states[i].active) {
 			continue;
 		}
 
 		_mix_internal_state(i, p_frames);
+
+		any_active = states[i].active || any_active;
+	}
+	if (!any_active) {
+		active = false;
+		playback_current = -1;
 	}
 }
 

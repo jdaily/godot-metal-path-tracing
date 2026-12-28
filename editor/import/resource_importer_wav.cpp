@@ -31,18 +31,20 @@
 #include "resource_importer_wav.h"
 
 #include "core/io/resource_saver.h"
-#include "scene/resources/audio_stream_wav.h"
+#include "scene/resources/audio/audio_stream_wav.h"
 
 String ResourceImporterWAV::get_importer_name() const {
 	return "wav";
 }
 
 String ResourceImporterWAV::get_visible_name() const {
-	return "Microsoft WAV";
+	return "WAV/AIFF";
 }
 
 void ResourceImporterWAV::get_recognized_extensions(List<String> *p_extensions) const {
 	p_extensions->push_back("wav");
+	p_extensions->push_back("aif");
+	p_extensions->push_back("aiff");
 }
 
 String ResourceImporterWAV::get_save_extension() const {

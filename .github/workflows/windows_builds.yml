@@ -22,13 +22,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: Editor (target=editor)
+          - name: Editor w/o deprecated code (target=editor deprecated=no)
             cache-name: windows-editor
             target: editor
             scons-flags: >-
               windows_subsystem=console
               vsproj=yes
               vsproj_gen_only=no
+              deprecated=no
             bin: ./bin/godot.windows.editor.x86_64.exe
             compiler: msvc
 
@@ -57,7 +58,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           submodules: recursive
 
@@ -93,34 +94,14 @@ jobs:
             echo "ANGLE_ENABLED=no" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Download WinRT components
-        shell: sh
-        run: python ./misc/scripts/install_winrt.py
-        continue-on-error: true
-
       - name: Download pre-built AccessKit
-        id: accesskit-download
-        uses: ./.github/actions/fetch-gh-release-asset
-        with:
-          repo: godotengine/godot-accesskit-c-static
-          version: tags/0.21.1
-          file: accesskit-c-0.21.1.zip
-          target: accesskit-c-0.21.1/accesskit_c.zip
-        continue-on-error: true
-
-      - name: Extract pre-built AccessKit
-        if: steps.accesskit-download.outcome == 'success'
-        shell: bash
-        run: unzip -o accesskit-c-0.21.1/accesskit_c.zip
-
-      - name: Set AccessKit enabled
+        shell: sh
         id: accesskit-sdk
-        shell: bash
         run: |
-          if [ "${{ steps.accesskit-download.outcome }}" = "success" ]; then
+          if python ./misc/scripts/install_accesskit.py; then
             echo "ACCESSKIT_ENABLED=yes" >> "$GITHUB_OUTPUT"
           else
-            echo "::warning::AccessKit SDK download failed, building without AccessKit support."
+            echo "::warning::AccessKit SDK installation failed, building without AccessKit support."
             echo "ACCESSKIT_ENABLED=no" >> "$GITHUB_OUTPUT"
           fi
 

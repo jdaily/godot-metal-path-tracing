@@ -29,7 +29,7 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 // The binding layout intentionally matches the Vulkan scene bundle. This lets
 // RenderRaytracing share camera/environment data, TLAS, geometry/material
 // tables, bindless textures, samplers, and output resources across both routes.
-layout(set = 0, binding = 0, rgba32f) uniform image2D image;
+layout(set = 0, binding = 0, rgba16f) uniform image2D image;
 layout(set = 0, binding = 1) uniform accelerationStructureEXT tlas;
 
 layout(set = 0, binding = 3, std430) readonly buffer GeometryBuffer {

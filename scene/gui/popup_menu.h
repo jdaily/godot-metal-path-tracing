@@ -42,6 +42,7 @@ class VBoxContainer;
 class LineEdit;
 class Timer;
 class PopupMenuItems;
+class HighlightedTextLine;
 
 class PopupMenu : public Popup {
 	GDCLASS(PopupMenu, Popup);
@@ -59,7 +60,7 @@ class PopupMenu : public Popup {
 		Color icon_modulate = Color(1, 1, 1, 1);
 		String text;
 		String xl_text;
-		Ref<TextLine> text_buf;
+		Ref<HighlightedTextLine> text_buf;
 		Ref<TextLine> accel_text_buf;
 
 		String language;
@@ -77,6 +78,7 @@ class PopupMenu : public Popup {
 		int state = 0;
 		bool separator = false;
 		bool disabled = false;
+		bool indeterminate = false;
 		bool dirty = true;
 		int id = 0;
 		Variant metadata;
@@ -124,6 +126,11 @@ class PopupMenu : public Popup {
 	bool prefer_native = false;
 
 	bool activated_by_keyboard = false;
+
+	bool touch_dragging = false;
+	Vector2 touch_drag_accum;
+	int touch_pressed_item = -1;
+	const float DRAG_THRESHOLD = 8.0; // Minimum distance (in pixels) before a touch counts as a drag.
 
 	Timer *close_suspended_timer = nullptr;
 	bool close_was_suspended = false;
@@ -184,6 +191,7 @@ class PopupMenu : public Popup {
 
 	bool search_bar_enabled = false;
 	int search_bar_min_item_count = 0;
+	bool search_bar_highlights_enabled = true;
 	bool search_bar_fuzzy_search_enabled = true;
 	int search_bar_fuzzy_search_max_misses = 2;
 	PanelContainer *panel = nullptr;
@@ -218,6 +226,8 @@ class PopupMenu : public Popup {
 		Ref<Texture2D> checked_disabled;
 		Ref<Texture2D> unchecked;
 		Ref<Texture2D> unchecked_disabled;
+		Ref<Texture2D> indeterminate;
+		Ref<Texture2D> indeterminate_disabled;
 		Ref<Texture2D> radio_checked;
 		Ref<Texture2D> radio_checked_disabled;
 		Ref<Texture2D> radio_unchecked;
@@ -242,11 +252,19 @@ class PopupMenu : public Popup {
 		Color font_separator_color;
 		int font_separator_outline_size = 0;
 		Color font_separator_outline_color;
+
+		Color search_highlight_color;
+		Color search_highlight_border_color;
+
+		Ref<AudioStream> focus_sound;
+		Ref<AudioStream> item_hovered_sound;
+		Ref<AudioStream> item_activated_sound;
+		Ref<AudioStream> item_activated_disabled_sound;
 	} theme_cache;
 
 	void _draw_items();
 	void _update_search_bar_visibility();
-	void _items_focus_entered();
+	bool _highlight_first_available_item(int p_from = 0, int p_to = -1, bool p_reversed = false);
 	void _search_bar_text_changed(const String &p_new_text);
 	void _search_bar_focus_entered();
 	void _filter_items(const String &p_query);
@@ -288,8 +306,8 @@ protected:
 	void _add_icon_shortcut_bind_compat_36493(const Ref<Texture2D> &p_icon, const Ref<Shortcut> &p_shortcut, int p_id = -1, bool p_global = false);
 	void _clear_bind_compat_79965();
 
-	void _set_system_menu_root_compat_87452(const String &p_special);
-	String _get_system_menu_root_compat_87452() const;
+	void _set_system_menu_root_bind_compat_87452(const String &p_special);
+	String _get_system_menu_root_bind_compat_87452() const;
 
 	static void _bind_compatibility_methods();
 #endif
@@ -338,6 +356,7 @@ public:
 	void set_item_icon_max_width(int p_idx, int p_width);
 	void set_item_icon_modulate(int p_idx, const Color &p_modulate);
 	void set_item_checked(int p_idx, bool p_checked);
+	void set_item_indeterminate(int p_idx, bool p_indeterminate);
 	void set_item_id(int p_idx, int p_id);
 	void set_item_accelerator(int p_idx, Key p_accel);
 	void set_item_metadata(int p_idx, const Variant &p_meta);
@@ -368,6 +387,7 @@ public:
 	int get_item_icon_max_width(int p_idx) const;
 	Color get_item_icon_modulate(int p_idx) const;
 	bool is_item_checked(int p_idx) const;
+	bool is_item_indeterminate(int p_idx) const;
 	int get_item_id(int p_idx) const;
 	int get_item_index(int p_id) const;
 	Key get_item_accelerator(int p_idx) const;
@@ -400,6 +420,9 @@ public:
 
 	void set_search_bar_min_item_count(int p_count);
 	int get_search_bar_min_item_count() const;
+
+	void set_search_bar_highlights_enabled(bool p_enabled);
+	bool is_search_bar_highlights_enabled() const;
 
 	void set_search_bar_fuzzy_search_enabled(bool p_enabled);
 	bool is_search_bar_fuzzy_search_enabled() const;
@@ -458,7 +481,7 @@ public:
 };
 
 class PopupMenuItems : public Control {
-	GDCLASS(PopupMenuItems, Control);
+	GDSOFTCLASS(PopupMenuItems, Control);
 
 	PopupMenu *popup = nullptr;
 
@@ -468,4 +491,18 @@ public:
 	virtual RID get_focused_accessibility_element() const override;
 	virtual void gui_input(const Ref<InputEvent> &p_event) override;
 	virtual String get_tooltip(const Point2 &p_pos) const override;
+};
+
+class HighlightedTextLine : public TextLine {
+	GDSOFTCLASS(HighlightedTextLine, TextLine)
+
+	LocalVector<Vector2i> highlights;
+
+	void _draw_highlights(RID p_canvas, const Vector2i &p_substr, const Vector2 &p_pos, const Color &p_fill_color, const Color &p_outline_color) const;
+
+public:
+	void add_highlight(const Vector2i &p_substr);
+	void reset_highlights();
+
+	void draw(RID p_canvas, const Vector2 &p_pos, const Color &p_text_color, bool p_highlights_enabled = false, const Color &p_highlight_fill_color = Color(), const Color &p_highlight_outline_color = Color()) const;
 };

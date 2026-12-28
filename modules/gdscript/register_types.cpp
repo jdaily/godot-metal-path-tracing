@@ -81,8 +81,8 @@ GDScriptCache *gdscript_cache = nullptr;
 
 Ref<GDScriptEditorTranslationParserPlugin> gdscript_translation_parser_plugin;
 
-class EditorExportGDScript : public EditorExportPlugin {
-	GDCLASS(EditorExportGDScript, EditorExportPlugin);
+class GDScriptExportPlugin : public EditorExportPlugin {
+	GDSOFTCLASS(GDScriptExportPlugin, EditorExportPlugin);
 
 	static constexpr EditorExportPreset::ScriptExportMode DEFAULT_SCRIPT_MODE = EditorExportPreset::MODE_SCRIPT_BINARY_TOKENS_COMPRESSED;
 	EditorExportPreset::ScriptExportMode script_mode = DEFAULT_SCRIPT_MODE;
@@ -122,7 +122,7 @@ public:
 };
 
 static void _editor_init() {
-	Ref<EditorExportGDScript> gd_export;
+	Ref<GDScriptExportPlugin> gd_export;
 	gd_export.instantiate();
 	EditorExport::get_singleton()->add_export_plugin(gd_export);
 
@@ -155,12 +155,12 @@ void initialize_gdscript_module(ModuleInitializationLevel p_level) {
 	}
 
 #ifdef TOOLS_ENABLED
-	if (p_level == MODULE_INITIALIZATION_LEVEL_SERVERS) {
+	if (p_level == MODULE_INITIALIZATION_LEVEL_EDITOR) {
 		EditorNode::add_init_callback(_editor_init);
 
 		gdscript_translation_parser_plugin.instantiate();
 		EditorTranslationParser::get_singleton()->add_parser(gdscript_translation_parser_plugin, EditorTranslationParser::STANDARD);
-	} else if (p_level == MODULE_INITIALIZATION_LEVEL_EDITOR) {
+
 		memnew(GDScriptEditorLanguage);
 
 		GDREGISTER_CLASS(GDScriptSyntaxHighlighter);
@@ -181,13 +181,10 @@ void uninitialize_gdscript_module(ModuleInitializationLevel p_level) {
 	if (p_level == MODULE_INITIALIZATION_LEVEL_SERVERS) {
 		ScriptServer::unregister_language(script_language_gd);
 
-		if (gdscript_cache) {
-			memdelete(gdscript_cache);
-		}
-
-		if (script_language_gd) {
-			memdelete(script_language_gd);
-		}
+		memdelete(gdscript_cache);
+		gdscript_cache = nullptr;
+		memdelete(script_language_gd);
+		script_language_gd = nullptr;
 
 		ResourceLoader::remove_resource_format_loader(resource_loader_gd);
 		resource_loader_gd.unref();
@@ -212,24 +209,29 @@ void uninitialize_gdscript_module(ModuleInitializationLevel p_level) {
 }
 
 #ifdef TESTS_ENABLED
-void test_tokenizer() {
+int test_tokenizer() {
 	GDScriptTests::test(GDScriptTests::TestType::TEST_TOKENIZER);
+	return 0;
 }
 
-void test_tokenizer_buffer() {
+int test_tokenizer_buffer() {
 	GDScriptTests::test(GDScriptTests::TestType::TEST_TOKENIZER_BUFFER);
+	return 0;
 }
 
-void test_parser() {
+int test_parser() {
 	GDScriptTests::test(GDScriptTests::TestType::TEST_PARSER);
+	return 0;
 }
 
-void test_compiler() {
+int test_compiler() {
 	GDScriptTests::test(GDScriptTests::TestType::TEST_COMPILER);
+	return 0;
 }
 
-void test_bytecode() {
+int test_bytecode() {
 	GDScriptTests::test(GDScriptTests::TestType::TEST_BYTECODE);
+	return 0;
 }
 
 REGISTER_TEST_COMMAND("gdscript-tokenizer", &test_tokenizer);
@@ -237,4 +239,5 @@ REGISTER_TEST_COMMAND("gdscript-tokenizer-buffer", &test_tokenizer_buffer);
 REGISTER_TEST_COMMAND("gdscript-parser", &test_parser);
 REGISTER_TEST_COMMAND("gdscript-compiler", &test_compiler);
 REGISTER_TEST_COMMAND("gdscript-bytecode", &test_bytecode);
+REGISTER_TEST_COMMAND("gdscript-generate-tests", &GDScriptTests::generate_tests);
 #endif

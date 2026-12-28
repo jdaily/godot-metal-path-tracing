@@ -30,6 +30,8 @@
 
 #pragma once
 
+#ifdef DEBUG_ENABLED
+
 #include "core/input/shortcut.h"
 #include "core/object/script_language.h"
 
@@ -41,7 +43,7 @@ struct DebuggerMarshalls {
 		int var_type = -1;
 		String type_hint;
 
-		Array serialize(int max_size = 1 << 20); // 1 MiB default.
+		Array serialize(int p_max_size = 1 << 20); // 1 MiB default.
 		bool deserialize(const Array &p_arr);
 	};
 
@@ -74,3 +76,5 @@ struct DebuggerMarshalls {
 
 	static String parse_type_from_variant(const Variant &p_variant);
 };
+
+#endif // DEBUG_ENABLED

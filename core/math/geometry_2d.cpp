@@ -247,7 +247,7 @@ void Geometry2D::make_atlas(const Vector<Size2i> &p_rects, Vector<Point2i> &r_re
 	r_size = Size2(results[best].max_w, results[best].max_h);
 }
 
-Vector<Vector<Point2>> Geometry2D::_polypaths_do_operation(PolyBooleanOperation p_op, const Vector<Point2> &p_polypath_a, const Vector<Point2> &p_polypath_b, bool is_a_open) {
+Vector<Vector<Point2>> Geometry2D::_polypaths_do_operation(PolyBooleanOperation p_op, const Vector<Point2> &p_polypath_a, const Vector<Point2> &p_polypath_b, bool p_is_a_open) {
 	using namespace Clipper2Lib;
 
 	ClipType op = ClipType::Union;
@@ -278,7 +278,7 @@ Vector<Vector<Point2>> Geometry2D::_polypaths_do_operation(PolyBooleanOperation 
 
 	ClipperD clp(clipper_precision); // Scale points up internally to attain the desired precision.
 	clp.PreserveCollinear(false); // Remove redundant vertices.
-	if (is_a_open) {
+	if (p_is_a_open) {
 		clp.AddOpenSubject({ path_a });
 	} else {
 		clp.AddSubject({ path_a });
@@ -287,7 +287,7 @@ Vector<Vector<Point2>> Geometry2D::_polypaths_do_operation(PolyBooleanOperation 
 
 	PathsD paths;
 
-	if (is_a_open) {
+	if (p_is_a_open) {
 		PolyTreeD tree; // Needed to populate polylines.
 		clp.Execute(op, FillRule::EvenOdd, tree, paths);
 	} else {
@@ -399,4 +399,41 @@ Vector<Vector3i> Geometry2D::partial_pack_rects(const Vector<Vector2i> &p_sizes,
 	}
 
 	return ret;
+}
+
+Vector2 Geometry2D::get_geometric_center(const Vector<Vector<Vector2>> &p_polygons) {
+	double cx = 0.0;
+	double cy = 0.0;
+	int n_subs = 0;
+	for (const Vector<Vector2> &vertices : p_polygons) {
+		Vector<Vector<Point2>> decomp;
+		if (vertices.size() >= 3) {
+			decomp = ::Geometry2D::decompose_polygon_in_convex(vertices);
+		}
+		if (decomp.is_empty()) {
+			continue;
+		}
+		for (const Vector<Vector2> &sub : decomp) {
+			int sub_n_points = sub.size();
+			double sub_area2x = 0.0;
+			double sub_cx = 0.0;
+			double sub_cy = 0.0;
+			for (int n = 0; n < sub_n_points; n++) {
+				int next = (n + 1 < sub_n_points) ? n + 1 : 0;
+				sub_area2x += (sub[n].x * sub[next].y) - (sub[next].x * sub[n].y);
+				sub_cx += (sub[n].x + sub[next].x) * (sub[n].x * sub[next].y - sub[next].x * sub[n].y);
+				sub_cy += (sub[n].y + sub[next].y) * (sub[n].x * sub[next].y - sub[next].x * sub[n].y);
+			}
+			sub_cx /= (sub_area2x * 3);
+			sub_cy /= (sub_area2x * 3);
+
+			cx += sub_cx;
+			cy += sub_cy;
+		}
+		n_subs += decomp.size();
+	}
+	cx /= n_subs;
+	cy /= n_subs;
+
+	return Vector2(cx, cy);
 }

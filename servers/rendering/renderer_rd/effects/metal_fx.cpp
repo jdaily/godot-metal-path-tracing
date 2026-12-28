@@ -63,6 +63,7 @@ void MFXSpatialEffect::callback(RDD *p_driver, RDD::CommandBufferID p_command_bu
 	MTL::Texture *dst_texture = reinterpret_cast<MTL::Texture *>(p_userdata->dst.id);
 
 	MTLFX::SpatialScalerBase *scaler = p_userdata->scaler;
+	scaler->setFence(obj->external_pass_fence());
 	scaler->setColorTexture(src_texture);
 	scaler->setOutputTexture(dst_texture);
 	MTLFX::SpatialScaler *s = static_cast<MTLFX::SpatialScaler *>(scaler);
@@ -221,6 +222,7 @@ void MFXTemporalEffect::process(RendererRD::MFXTemporalContext *p_ctx, RendererR
 		{ .rid = p_params.depth, .usage = RD::CALLBACK_RESOURCE_USAGE_TEXTURE_SAMPLE },
 		{ .rid = p_params.motion, .usage = RD::CALLBACK_RESOURCE_USAGE_TEXTURE_SAMPLE },
 		{ .rid = p_params.dst, .usage = RD::CALLBACK_RESOURCE_USAGE_STORAGE_IMAGE_READ_WRITE },
+		{ .rid = p_params.exposure, .usage = RD::CALLBACK_RESOURCE_USAGE_TEXTURE_SAMPLE },
 	};
 	uint32_t resource_count = 4;
 	if (p_params.exposure.is_valid()) {
@@ -241,6 +243,7 @@ void MFXTemporalEffect::callback(RDD *p_driver, RDD::CommandBufferID p_command_b
 	MTL::Texture *dst_texture = reinterpret_cast<MTL::Texture *>(p_userdata->dst.id);
 
 	MTLFX::TemporalScalerBase *scaler = p_userdata->scaler;
+	scaler->setFence(obj->external_pass_fence());
 	scaler->setReset(p_userdata->reset);
 	scaler->setColorTexture(src_texture);
 	scaler->setDepthTexture(depth);

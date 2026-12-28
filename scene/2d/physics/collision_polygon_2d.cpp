@@ -32,20 +32,23 @@
 
 #include "core/config/engine.h"
 #include "core/math/geometry_2d.h"
+#include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "scene/2d/physics/area_2d.h"
 #include "scene/2d/physics/collision_object_2d.h"
 #include "scene/main/scene_tree.h"
 #include "scene/resources/2d/concave_polygon_shape_2d.h"
 #include "scene/resources/2d/convex_polygon_shape_2d.h"
+#include "servers/physics_2d/physics_server_2d.h"
 
 void CollisionPolygon2D::_build_polygon() {
 	collision_object->shape_owner_clear_shapes(owner_id);
 
 	bool solids = build_mode == BUILD_SOLIDS;
+	const int polygon_size = polygon.size();
 
 	if (solids) {
-		if (polygon.size() < 3) {
+		if (polygon_size < 3) {
 			return;
 		}
 
@@ -59,19 +62,19 @@ void CollisionPolygon2D::_build_polygon() {
 		}
 
 	} else {
-		if (polygon.size() < 2) {
+		if (polygon_size < 2) {
 			return;
 		}
 
 		Ref<ConcavePolygonShape2D> concave = memnew(ConcavePolygonShape2D);
 
 		Vector<Vector2> segments;
-		segments.resize(polygon.size() * 2);
+		segments.resize(polygon_size * 2);
 		Vector2 *w = segments.ptrw();
 
-		for (int i = 0; i < polygon.size(); i++) {
+		for (int i = 0; i < polygon_size; i++) {
 			w[(i << 1) + 0] = polygon[i];
-			w[(i << 1) + 1] = polygon[(i + 1) % polygon.size()];
+			w[(i << 1) + 1] = polygon[(i + 1) % polygon_size];
 		}
 
 		concave->set_segments(segments);
@@ -128,7 +131,7 @@ void CollisionPolygon2D::_notification(int p_what) {
 
 		case NOTIFICATION_DRAW: {
 			ERR_FAIL_COND(!is_inside_tree());
-			if (!Engine::get_singleton()->is_editor_hint() && !get_tree()->is_debugging_collisions_hint()) {
+			if (!Engine::get_singleton()->is_editor_hint() && !PhysicsServer2D::get_singleton()->debug_is_enabled()) {
 				break;
 			}
 
@@ -152,10 +155,11 @@ void CollisionPolygon2D::_notification(int p_what) {
 			}
 
 			if (one_way_collision) {
-				Color dcol = get_tree()->get_debug_collisions_color(); //0.9,0.2,0.2,0.4);
+				Color dcol = get_tree()->get_debug_collisions_color();
 				dcol.a = 1.0;
-				Vector2 line_to = 20.0 * one_way_collision_direction;
-				draw_line(Vector2(), line_to, dcol, 3);
+				const Vector2 line_from = Geometry2D::get_geometric_center(Vector<Vector<Vector2>>{ polygon });
+				const Vector2 line_to = line_from + 20.0 * one_way_collision_direction;
+				draw_line(line_from, line_to, dcol, 3);
 				real_t tsize = 8;
 
 				Vector<Vector2> pts = {
@@ -166,7 +170,7 @@ void CollisionPolygon2D::_notification(int p_what) {
 
 				Vector<Color> cols{ dcol, dcol, dcol };
 
-				draw_primitive(pts, cols, Vector<Vector2>()); //small arrow
+				draw_primitive(pts, cols, Vector<Vector2>()); // Small arrow.
 			}
 		} break;
 	}
@@ -342,4 +346,8 @@ void CollisionPolygon2D::_bind_methods() {
 CollisionPolygon2D::CollisionPolygon2D() {
 	set_notify_local_transform(true);
 	set_hide_clip_children(true);
+
+#ifdef DEBUG_ENABLED
+	PhysicsServer2D::get_singleton()->connect("_debug_changed", callable_mp((CanvasItem *)this, &CanvasItem::queue_redraw));
+#endif
 }

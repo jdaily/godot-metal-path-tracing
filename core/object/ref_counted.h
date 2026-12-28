@@ -127,6 +127,7 @@ public:
 	}
 
 	operator Variant() const {
+		static_assert(std::is_base_of_v<RefCounted, T>, "T is not a RefCounted type or is an incomplete type.");
 		return Variant(reference);
 	}
 
@@ -212,9 +213,9 @@ public:
 		}
 	}
 
-	template <typename... VarArgs>
-	void instantiate(VarArgs... p_params) {
-		Ref<T> ref = memnew(T(p_params...));
+	template <typename... Args>
+	void instantiate(Args &&...p_params) {
+		Ref<T> ref = memnew(T(std::forward<Args>(p_params)...));
 		// Appropriate the new Ref, and if the previous one was set, free it.
 		SWAP(reference, ref.reference);
 	}
@@ -238,25 +239,11 @@ void postinitialize_handler(Ref<T> &p_object) {
 	postinitialize_handler(p_object.ptr());
 }
 
-class WeakRef : public RefCounted {
-	GDCLASS(WeakRef, RefCounted);
-
-	ObjectID ref;
-
-protected:
-	static void _bind_methods();
-
-public:
-	Variant get_ref() const;
-	void set_obj(Object *p_object);
-	void set_ref(const Ref<RefCounted> &p_ref);
-};
-
 // Zero-constructing Ref initializes reference to nullptr (and thus empty).
 template <typename T>
 struct is_zero_constructible<Ref<T>> : std::true_type {};
 
 template <typename T>
 Ref<T> ObjectDB::get_ref(ObjectID p_instance_id) {
-	return Ref<T>(get_instance(p_instance_id));
+	return Ref<T>(get_instance<T>(p_instance_id));
 }

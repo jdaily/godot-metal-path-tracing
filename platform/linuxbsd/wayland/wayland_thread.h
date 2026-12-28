@@ -367,6 +367,8 @@ public:
 
 		struct zxdg_toplevel_decoration_v1 *xdg_toplevel_decoration = nullptr;
 
+		struct xdg_activation_token_v1 *pending_xdg_activation_token = nullptr;
+
 		struct zwp_idle_inhibitor_v1 *wp_idle_inhibitor = nullptr;
 
 #ifdef LIBDECOR_ENABLED
@@ -508,6 +510,11 @@ public:
 		struct zwp_locked_pointer_v1 *wp_locked_pointer = nullptr;
 		struct zwp_confined_pointer_v1 *wp_confined_pointer = nullptr;
 
+		bool pointer_locked = false;
+
+		bool constraint_warping = false;
+		bool constraint_warp_committed = false;
+
 		struct zwp_pointer_gesture_pinch_v1 *wp_pointer_gesture_pinch = nullptr;
 
 		// NOTE: According to the wp_pointer_gestures protocol specification, there
@@ -587,6 +594,7 @@ public:
 		// Clipboard.
 		struct wl_data_source *wl_data_source_selection = nullptr;
 		Vector<uint8_t> selection_data;
+		bool selection_data_is_image = false; // PNG-encoded image if true, UTF-8 text otherwise.
 
 		struct wl_data_offer *wl_data_offer_selection = nullptr;
 
@@ -736,7 +744,9 @@ private:
 	struct libdecor *libdecor_context = nullptr;
 #endif // LIBDECOR_ENABLED
 
-	static void _clipboard_send(Vector<uint8_t> &p_data, const char *p_media_type, int32_t p_fd);
+	static void _clipboard_send(Vector<uint8_t> &p_data, const char *p_media_type, int32_t p_fd, bool p_is_image = false);
+
+	void _selection_set_data(const Vector<uint8_t> &p_data, bool p_is_image);
 
 	// Main polling method.
 	static void _poll_events_thread(void *p_data);
@@ -824,6 +834,9 @@ private:
 	static void _xdg_popup_on_repositioned(void *data, struct xdg_popup *xdg_popup, uint32_t token);
 
 	// wayland-protocols event handlers.
+	static void _zwp_locked_pointer_v1_on_locked(void *data, struct zwp_locked_pointer_v1 *zwp_locked_pointer_v1);
+	static void _zwp_locked_pointer_v1_on_unlocked(void *data, struct zwp_locked_pointer_v1 *zwp_locked_pointer_v1);
+
 	static void _wp_color_manager_on_supported_intent(void *data, struct wp_color_manager_v1 *wp_color_manager_v1, uint32_t render_intent);
 	static void _wp_color_manager_on_supported_feature(void *data, struct wp_color_manager_v1 *wp_color_manager_v1, uint32_t feature);
 	static void _wp_color_manager_on_supported_tf_named(void *data, struct wp_color_manager_v1 *wp_color_manager_v1, uint32_t tf);
@@ -1027,6 +1040,11 @@ private:
 	};
 
 	// wayland-protocols event listeners.
+	static constexpr struct zwp_locked_pointer_v1_listener zwp_locked_pointer_v1_listener{
+		.locked = _zwp_locked_pointer_v1_on_locked,
+		.unlocked = _zwp_locked_pointer_v1_on_unlocked,
+	};
+
 	static constexpr struct wp_color_manager_v1_listener wp_color_manager_listener = {
 		.supported_intent = _wp_color_manager_on_supported_intent,
 		.supported_feature = _wp_color_manager_on_supported_feature,
@@ -1246,10 +1264,10 @@ public:
 	static EmbeddingCompositorState *godot_embedding_compositor_get_state(struct godot_embedding_compositor *p_compositor);
 
 	void seat_state_unlock_pointer(SeatState *p_ss);
-	void seat_state_lock_pointer(SeatState *p_ss);
+	void seat_state_lock_pointer(SeatState *p_ss, struct wl_surface *p_surface);
 	void seat_state_set_hint(SeatState *p_ss, int p_x, int p_y);
 	void seat_state_warp_pointer(SeatState *p_ss, int p_x, int p_y);
-	void seat_state_confine_pointer(SeatState *p_ss);
+	void seat_state_confine_pointer(SeatState *p_ss, struct wl_surface *p_surface);
 
 	static void seat_state_update_cursor(SeatState *p_ss);
 
@@ -1296,13 +1314,14 @@ public:
 	DisplayServerEnums::WindowMode window_get_mode(DisplayServerEnums::WindowID p_window_id) const;
 
 	void window_set_borderless(DisplayServerEnums::WindowID p_window_id, bool p_borderless);
+	void window_set_input_region(DisplayServerEnums::WindowID p_window_id, bool p_empty_region, const Vector<Vector2> &p_region);
 	void window_set_title(DisplayServerEnums::WindowID p_window_id, const String &p_title);
 	void window_set_app_id(DisplayServerEnums::WindowID p_window_id, const String &p_app_id);
 
 	bool window_is_focused(DisplayServerEnums::WindowID p_window_id);
 
 	// Optional - requires xdg_activation_v1
-	void window_request_attention(DisplayServerEnums::WindowID p_window_id);
+	void window_request_attention(DisplayServerEnums::WindowID p_window_id, bool p_hint_strong_focus = false);
 
 	void window_start_drag(DisplayServerEnums::WindowID p_window_id);
 
@@ -1350,6 +1369,7 @@ public:
 	Vector<uint8_t> selection_get_mime(const String &p_mime) const;
 
 	void selection_set_text(const String &p_text);
+	void selection_set_image(const Vector<uint8_t> &p_png_data);
 
 	// Optional primary support - requires wp_primary_selection_unstable_v1
 	bool primary_has_mime(const String &p_mime) const;
@@ -1368,6 +1388,8 @@ public:
 	bool get_reset_frame();
 	bool wait_frame_suspend_ms(int p_timeout);
 	bool is_fifo_available() const;
+
+	void main_loop_callback();
 
 	uint64_t window_get_last_frame_time(DisplayServerEnums::WindowID p_window_id) const;
 	bool window_is_suspended(DisplayServerEnums::WindowID p_window_id) const;

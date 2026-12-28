@@ -44,8 +44,10 @@ class ProjectSettings : public Object {
 
 	bool is_changed = false;
 
-	// Starting version from 1 ensures that all callers can reset their tested version to 0,
-	// and will always detect the initial project settings as a "change".
+	// The first version starts at 1, leaving 0 as the uninitialized cache version.
+	// Subsequent singleton instances continue from the previous version so
+	// GLOBAL_GET_CACHED values are invalidated across reinitialization.
+	static inline uint32_t last_version = 0;
 	uint32_t _version = 1;
 
 	// Track changed settings for get_changed_settings functionality
@@ -133,8 +135,8 @@ protected:
 	Error _load_settings_binary(const String &p_path);
 	Error _load_settings_text_or_binary(const String &p_text_path, const String &p_bin_path);
 
-	Error _save_settings_text(const String &p_file, const RBMap<String, List<String>> &props, const CustomMap &p_custom = CustomMap(), const String &p_custom_features = String());
-	Error _save_settings_binary(const String &p_file, const RBMap<String, List<String>> &props, const CustomMap &p_custom = CustomMap(), const String &p_custom_features = String());
+	Error _save_settings_text(const String &p_file, const RBMap<String, List<String>> &p_props, const CustomMap &p_custom = CustomMap(), const String &p_custom_features = String());
+	Error _save_settings_binary(const String &p_file, const RBMap<String, List<String>> &p_props, const CustomMap &p_custom = CustomMap(), const String &p_custom_features = String());
 
 	Error _save_custom_bnd(const String &p_file);
 
@@ -144,6 +146,9 @@ protected:
 #endif // TOOLS_ENABLED
 
 	void _convert_to_last_version(int p_from_version);
+#ifndef DISABLE_DEPRECATED
+	void _handle_editor_setting_compat(const String &p_original_setting, const String &p_new_setting);
+#endif
 
 	bool load_resource_pack(const String &p_pack, bool p_replace_files, int p_offset);
 	bool _load_resource_pack(const String &p_pack, bool p_replace_files = true, int p_offset = 0, bool p_main_pack = false);
@@ -188,7 +193,7 @@ public:
 	String get_resource_path() const;
 	String get_imported_files_path() const;
 
-	static ProjectSettings *get_singleton();
+	static ProjectSettings *get_singleton() { return singleton; }
 
 	void clear(const String &p_name);
 	int get_order(const String &p_name) const;

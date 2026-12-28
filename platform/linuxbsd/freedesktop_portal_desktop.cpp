@@ -231,6 +231,7 @@ void FreeDesktopPortalDesktop::append_dbus_dict_options(DBusMessageIter *p_iter,
 			continue;
 		}
 		const String &name = item["name"];
+		const String &opt_id = (item.has("id")) ? item["id"].operator String() : name;
 		const Vector<String> &options = item["values"];
 		int default_idx = item["default"];
 
@@ -240,7 +241,7 @@ void FreeDesktopPortalDesktop::append_dbus_dict_options(DBusMessageIter *p_iter,
 		dbus_message_iter_open_container(&arr_iter, DBUS_TYPE_STRUCT, nullptr, &struct_iter);
 		append_dbus_string(&struct_iter, "option_" + itos(i)); // ID.
 		append_dbus_string(&struct_iter, name); // User visible name.
-		r_ids["option_" + itos(i)] = name;
+		r_ids["option_" + itos(i)] = opt_id;
 
 		dbus_message_iter_open_container(&struct_iter, DBUS_TYPE_ARRAY, "(ss)", &array_iter);
 		for (int j = 0; j < options.size(); j++) {
@@ -623,10 +624,8 @@ bool FreeDesktopPortalDesktop::is_inhibit_supported() {
 }
 
 Error FreeDesktopPortalDesktop::make_request_token(String &r_token) {
-	CryptoCore::RandomGenerator rng;
-	ERR_FAIL_COND_V_MSG(rng.init(), FAILED, "Failed to initialize random number generator.");
 	uint8_t uuid[64];
-	Error rng_err = rng.get_random_bytes(uuid, 64);
+	Error rng_err = CryptoCore::generate_random(uuid, 64);
 	ERR_FAIL_COND_V_MSG(rng_err, rng_err, "Failed to generate unique token.");
 
 	r_token = String::hex_encode_buffer(uuid, 64);
@@ -698,6 +697,9 @@ Error FreeDesktopPortalDesktop::file_dialog_show(DisplayServerEnums::WindowID p_
 		if (tokens.size() >= 1) {
 			String flt = tokens[0].strip_edges();
 			String mime = (tokens.size() >= 3) ? tokens[2].strip_edges() : String();
+			if (flt == "*.*" && mime == "application/octet-stream") {
+				mime = String();
+			}
 			if (!flt.is_empty() || !mime.is_empty()) {
 				if (tokens.size() >= 2) {
 					if (flt == "*.*") {
@@ -734,10 +736,7 @@ Error FreeDesktopPortalDesktop::file_dialog_show(DisplayServerEnums::WindowID p_
 	fd.opt_in_cb = p_options_in_cb;
 
 	String token;
-	Error err = make_request_token(token);
-	if (err != OK) {
-		return err;
-	}
+	RETURN_IF_ERROR(make_request_token(token));
 
 	// Generate FileChooser message.
 	const char *method = nullptr;
@@ -1061,7 +1060,7 @@ FreeDesktopPortalDesktop::~FreeDesktopPortalDesktop() {
 
 	if (monitor_connection) {
 		DBusError err;
-		for (FreeDesktopPortalDesktop::FileDialogData &fd : file_dialogs) {
+		for (const FreeDesktopPortalDesktop::FileDialogData &fd : file_dialogs) {
 			dbus_error_init(&err);
 			dbus_bus_remove_match(monitor_connection, fd.filter.utf8().get_data(), &err);
 			dbus_error_free(&err);

@@ -60,6 +60,18 @@ func _ready() -> void:
 	if capture_label.is_empty():
 		capture_label = "cold"
 	presentation_enabled = OS.get_environment("GODOT_MRT_PRESENTATION_CAPTURE") == "1"
+	# Exclude editor gizmos and dock resizing from exact pixel comparisons.
+	# Keep the editor's live World3D and the same scene edits in both views.
+	if Engine.is_editor_hint() and capture_enabled and not presentation_enabled:
+		var view := SubViewport.new()
+		view.size = CAPTURE_SIZE
+		view.world_3d = capture_viewport.world_3d
+		view.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+		add_child(view)
+		capture_viewport = view
+		capture_camera = Camera3D.new()
+		view.add_child(capture_camera)
+		_configure_capture_camera()
 	if presentation_enabled:
 		process_mode = Node.PROCESS_MODE_ALWAYS
 		if not _validate_presentation_ux():
@@ -92,6 +104,18 @@ func _process(_delta: float) -> void:
 		print("METAL_RT_FIXTURE=e0_hg0")
 		print("METAL_RT_FIXTURE_REVISION=%s" % FIXTURE_REVISION)
 		print("METAL_RT_CAPTURE_LABEL=%s" % capture_label)
+		var device := RenderingServer.get_rendering_device()
+		if device and device.has_feature(RenderingDevice.SUPPORTS_RAY_QUERY):
+			if environment.pathtracing_denoiser == RenderingServer.PT_DENOISER_NONE:
+				print("METAL_RT_DENOISER=none")
+			var prefix := artifact_dir.path_join("e0_hg0_%s_" % capture_label)
+			var beauty := FileAccess.get_sha256(prefix + "beauty.png")
+			var mask := FileAccess.get_sha256(prefix + "instance_id.png")
+			if not environment.pathtracing_enabled or beauty.is_empty() or mask.is_empty() or beauty == mask:
+				push_error("Expected distinct path-traced beauty and instance ID captures.")
+				get_tree().quit(1)
+				return
+			print("METAL_RT_EDITOR_HG0=passed")
 		get_tree().quit()
 
 

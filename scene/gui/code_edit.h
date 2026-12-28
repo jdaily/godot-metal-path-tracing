@@ -30,7 +30,6 @@
 
 #pragma once
 
-#include "core/object/script_language.h"
 #include "scene/gui/text_edit.h"
 
 class CodeEdit : public TextEdit {
@@ -98,6 +97,7 @@ private:
 	int main_gutter = -1;
 	void _update_draw_main_gutter();
 	void _main_gutter_draw_callback(int p_line, int p_gutter, const Rect2 &p_region);
+	_FORCE_INLINE_ bool _is_bookmark_only() { return draw_bookmarks && !draw_executing_lines && !draw_breakpoints; }
 
 	// breakpoints
 	HashMap<int, bool> breakpointed_lines;
@@ -206,19 +206,40 @@ private:
 	int code_hint_xpos = -0xFFFF;
 
 	/* Code Completion */
+	struct CodeCompletionOption {
+		CodeCompletionKind kind = KIND_PLAIN_TEXT;
+		String display;
+		String insert_text;
+		Color font_color;
+		Ref<Resource> icon;
+		Variant default_value;
+		// Subsequence matches. Pair is index in display, then length of this subsequence.
+		Vector<Pair<int, int>> matches;
+		int location = LOCATION_OTHER;
+
+		int difference_to_base_string = -1;
+		void compute_base_string_diff(const String &p_base);
+	};
+
+	// The custom comparer which will sort completion options.
+	struct CodeCompletionOptionCompare {
+		_FORCE_INLINE_ bool operator()(const CodeCompletionOption &p_left, const CodeCompletionOption &p_right) const;
+	};
+
 	bool code_completion_enabled = false;
 	bool code_completion_forced = false;
 
+	Vector2 completion_touch_drag_accum;
 	bool code_completion_active = false;
 	bool is_code_completion_scroll_hovered = false;
 	bool is_code_completion_scroll_pressed = false;
 	bool is_code_completion_drag_started = false;
-	Vector<ScriptLanguage::CodeCompletionOption> code_completion_options;
-	Vector<RID> code_completion_ac_items;
+	LocalVector<CodeCompletionOption> code_completion_options;
+	LocalVector<RID> code_completion_ac_items;
 	RID code_completion_ac_scroll_element;
 	RID code_completion_ac_root_element;
-	int code_completion_line_ofs = 0;
-	int code_completion_current_selected = 0;
+	uint32_t code_completion_line_ofs = 0;
+	uint32_t code_completion_current_selected = 0;
 	int code_completion_force_item_center = -1;
 	int code_completion_longest_line = 0;
 	Rect2i code_completion_rect;
@@ -226,13 +247,16 @@ private:
 	float code_completion_pan_offset = 0.0f;
 
 	HashSet<char32_t> code_completion_prefixes;
-	List<ScriptLanguage::CodeCompletionOption> code_completion_option_submitted;
-	List<ScriptLanguage::CodeCompletionOption> code_completion_option_sources;
+	LocalVector<CodeCompletionOption> code_completion_option_submitted;
+	LocalVector<CodeCompletionOption> code_completion_option_sources;
 	String code_completion_base;
+	String code_completion_line;
+	int code_completion_caret_line = 0;
+	int code_completion_caret_column = 0;
 
 	void _update_scroll_selected_line(float p_mouse_y);
 	void _filter_code_completion_candidates_impl();
-	bool _should_reset_selected_option_for_new_options(const Vector<ScriptLanguage::CodeCompletionOption> &p_new_options);
+	bool _should_reset_selected_option_for_new_options(const LocalVector<CodeCompletionOption> &p_new_options) const;
 
 	/* Line length guidelines */
 	TypedArray<int> line_length_guideline_columns;
@@ -315,6 +339,7 @@ private:
 
 	void _lines_edited_from(int p_from_line, int p_to_line);
 	void _text_set();
+	void _line_col_changed();
 	void _text_changed();
 
 	void _apply_project_settings();
@@ -325,7 +350,7 @@ protected:
 
 #ifndef DISABLE_DEPRECATED
 	String _get_text_for_symbol_lookup_bind_compat_73196();
-	void _add_code_completion_option_compat_84906(CodeCompletionKind p_type, const String &p_display_text, const String &p_insert_text, const Color &p_text_color = Color(1, 1, 1), const Ref<Resource> &p_icon = Ref<Resource>(), const Variant &p_value = Variant::NIL, int p_location = LOCATION_OTHER);
+	void _add_code_completion_option_bind_compat_84906(CodeCompletionKind p_type, const String &p_display_text, const String &p_insert_text, const Color &p_text_color = Color(1, 1, 1), const Ref<Resource> &p_icon = Ref<Resource>(), const Variant &p_value = Variant::NIL, int p_location = LOCATION_OTHER);
 	static void _bind_compatibility_methods();
 #endif
 
@@ -504,8 +529,11 @@ public:
 	int get_code_completion_selected_index() const;
 	void set_code_completion_selected_index(int p_index);
 
+	bool is_code_completion_active() const;
 	void confirm_code_completion(bool p_replace = false);
 	void cancel_code_completion();
+
+	Rect2i get_code_completion_rect() const { return code_completion_rect; }
 
 	/* Line length guidelines */
 	void set_line_length_guidelines(TypedArray<int> p_guideline_columns);
@@ -539,8 +567,3 @@ public:
 
 VARIANT_ENUM_CAST(CodeEdit::CodeCompletionKind);
 VARIANT_ENUM_CAST(CodeEdit::CodeCompletionLocation);
-
-// The custom comparer which will sort completion options.
-struct CodeCompletionOptionCompare {
-	_FORCE_INLINE_ bool operator()(const ScriptLanguage::CodeCompletionOption &l, const ScriptLanguage::CodeCompletionOption &r) const;
-};

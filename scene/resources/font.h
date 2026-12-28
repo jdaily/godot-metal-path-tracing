@@ -205,6 +205,7 @@ class FontFile : public Font {
 	bool force_autohinter = false;
 	bool modulate_color_glyphs = false;
 	bool allow_system_fallback = true;
+	bool use_notdef = false;
 	TextServer::Hinting hinting = TextServer::HINTING_LIGHT;
 	TextServer::SubpixelPositioning subpixel_positioning = TextServer::SUBPIXEL_POSITIONING_AUTO;
 	bool keep_rounding_remainders = true;
@@ -223,7 +224,7 @@ class FontFile : public Font {
 	mutable Vector<RID> cache;
 
 	_FORCE_INLINE_ void _clear_cache();
-	_FORCE_INLINE_ void _ensure_rid(int p_cache_index, int p_make_linked_from = -1) const;
+	_FORCE_INLINE_ bool _ensure_rid(int p_cache_index, int p_make_linked_from = -1) const;
 
 	void _convert_packed_8bit(Ref<Image> &p_source, int p_page, int p_sz);
 	void _convert_packed_4bit(Ref<Image> &p_source, int p_page, int p_sz);
@@ -285,6 +286,9 @@ public:
 
 	virtual void set_allow_system_fallback(bool p_allow_system_fallback);
 	virtual bool is_allow_system_fallback() const;
+
+	virtual void set_use_missing_glyph(bool p_use_missing_glyph);
+	virtual bool get_use_missing_glyph() const;
 
 	virtual void set_force_autohinter(bool p_force_autohinter);
 	virtual bool is_force_autohinter() const;
@@ -509,6 +513,7 @@ class SystemFont : public Font {
 	bool force_autohinter = false;
 	bool modulate_color_glyphs = false;
 	bool allow_system_fallback = true;
+	bool use_notdef = false;
 	TextServer::Hinting hinting = TextServer::HINTING_LIGHT;
 	TextServer::SubpixelPositioning subpixel_positioning = TextServer::SUBPIXEL_POSITIONING_AUTO;
 	bool keep_rounding_remainders = true;
@@ -540,6 +545,9 @@ public:
 
 	virtual void set_allow_system_fallback(bool p_allow_system_fallback);
 	virtual bool is_allow_system_fallback() const;
+
+	virtual void set_use_missing_glyph(bool p_use_missing_glyph);
+	virtual bool get_use_missing_glyph() const;
 
 	virtual void set_force_autohinter(bool p_force_autohinter);
 	virtual bool is_force_autohinter() const;

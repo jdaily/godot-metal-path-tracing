@@ -37,15 +37,24 @@ class TextEditor : public TextEditorBase {
 
 	static ScriptEditorBase *create_editor(const Ref<Resource> &p_resource);
 
-	static inline EditMenus *edit_menus = nullptr;
+	static inline DocumentMenuHandler *edit_menus = nullptr;
 
 protected:
+	class DocumentMenuHandlerTEB : public DocumentMenuHandler {
+		GDCLASS(DocumentMenuHandlerTEB, DocumentMenuHandler);
+
+	public:
+		virtual bool handles(ScriptEditorBase *p_seb) override { return Object::cast_to<TextEditor>(p_seb); }
+
+		DocumentMenuHandlerTEB(DocumentEditorContainer *p_document_editor_container) : DocumentMenuHandler(p_document_editor_container) {}
+	};
+
 	virtual void _validate_script() override;
 
 public:
 	virtual void apply_code() override;
 
-	virtual Control *get_edit_menu() override;
+	virtual DocumentMenuHandlerBase *create_menu_handler(DocumentEditorContainer *p_document_editor_container) override { return memnew(DocumentMenuHandlerTEB(p_document_editor_container)); }
 
 	static void register_editor();
 

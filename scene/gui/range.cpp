@@ -189,8 +189,13 @@ double Range::_calc_value(double p_val, double p_step) const {
 	}
 
 	if (p_step > 0) {
-		// Subtract min to support cases like min = 0.1, step = 0.2, snaps to 0.1, 0.3, 0.5, etc.
-		p_val = _snapped_r128(p_val - shared->min, p_step) + shared->min;
+		if (Math::abs(shared->min) > p_step * 1e14) {
+			// Min is too big to use for snapping offset, so snap without it.
+			p_val = _snapped_r128(p_val, p_step);
+		} else {
+			// Subtract min to support cases like min = 0.1, step = 0.2, snaps to 0.1, 0.3, 0.5, etc.
+			p_val = _snapped_r128(p_val - shared->min, p_step) + shared->min;
+		}
 	}
 
 	if (_rounded_values) {
@@ -303,7 +308,7 @@ void Range::set_as_ratio(double p_value) {
 	} else {
 		double percent = (get_max() - get_min()) * p_value;
 		if (get_step() > 0) {
-			double steps = std::round(percent / get_step());
+			double steps = Math::round(percent / get_step());
 			v = steps * get_step() + get_min();
 		} else {
 			v = percent + get_min();
@@ -444,6 +449,7 @@ void Range::set_exp_ratio(bool p_enable) {
 	}
 
 	shared->exp_ratio = p_enable;
+	shared->redraw_owners();
 
 	update_configuration_warnings();
 }

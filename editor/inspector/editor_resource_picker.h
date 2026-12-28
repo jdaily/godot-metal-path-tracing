@@ -103,6 +103,7 @@ class EditorResourcePicker : public HBoxContainer {
 	void _edit_menu_cbk(int p_which);
 
 	void _button_draw();
+	void _make_unique_button_draw();
 	void _button_input(const Ref<InputEvent> &p_event);
 	void _on_unique_button_pressed();
 
@@ -140,6 +141,8 @@ public:
 	void set_base_type(const String &p_base_type);
 	String get_base_type() const;
 	Vector<String> get_allowed_types() const;
+
+	void make_passthrough(bool p_passthrough);
 
 	bool is_resource_allowed(const Ref<Resource> &p_resource);
 	void set_edited_resource(Ref<Resource> p_resource);

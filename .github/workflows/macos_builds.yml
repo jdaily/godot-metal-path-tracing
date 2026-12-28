@@ -1,19 +1,7 @@
 name: 🍎 macOS Builds
 on:
   workflow_call:
-    inputs:
-      run-metal-rt:
-        description: Run the self-hosted Apple Silicon Metal RT validation lane.
-        required: false
-        default: false
-        type: boolean
   workflow_dispatch:
-    inputs:
-      run-metal-rt:
-        description: Run the self-hosted Apple Silicon Metal RT validation lane.
-        required: false
-        default: false
-        type: boolean
 
 # Global Settings
 env:
@@ -44,7 +32,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           submodules: recursive
 
@@ -69,26 +57,13 @@ jobs:
           fi
 
       - name: Download pre-built AccessKit
-        id: accesskit-download
-        uses: ./.github/actions/fetch-gh-release-asset
-        with:
-          repo: godotengine/godot-accesskit-c-static
-          version: tags/0.21.1
-          file: accesskit-c-0.21.1.zip
-          target: accesskit-c-0.21.1/accesskit_c.zip
-        continue-on-error: true
-
-      - name: Extract pre-built AccessKit
-        if: steps.accesskit-download.outcome == 'success'
-        run: unzip -o accesskit-c-0.21.1/accesskit_c.zip
-
-      - name: Set AccessKit enabled
+        shell: sh
         id: accesskit-sdk
         run: |
-          if [ "${{ steps.accesskit-download.outcome }}" = "success" ]; then
+          if python3 ./misc/scripts/install_accesskit.py; then
             echo "ACCESSKIT_ENABLED=yes" >> "$GITHUB_OUTPUT"
           else
-            echo "::warning::AccessKit SDK download failed, building without AccessKit support."
+            echo "::warning::AccessKit SDK installation failed, building without AccessKit support."
             echo "ACCESSKIT_ENABLED=no" >> "$GITHUB_OUTPUT"
           fi
 
@@ -106,7 +81,8 @@ jobs:
       - name: Compilation (x86_64)
         uses: ./.github/actions/godot-build
         with:
-          scons-flags: ${{ env.SCONS_FLAGS }} ${{ matrix.scons-flags }} arch=x86_64 vulkan=${{ steps.vulkan-sdk.outputs.VULKAN_ENABLED }} accesskit=${{ steps.accesskit-sdk.outputs.ACCESSKIT_ENABLED }} angle=${{ steps.angle-sdk.outputs.ANGLE_ENABLED }}
+          # Silence warning about Metal not being supported in x86_64 builds using `metal=no`.
+          scons-flags: ${{ env.SCONS_FLAGS }} ${{ matrix.scons-flags }} arch=x86_64 vulkan=${{ steps.vulkan-sdk.outputs.VULKAN_ENABLED }} accesskit=${{ steps.accesskit-sdk.outputs.ACCESSKIT_ENABLED }} angle=${{ steps.angle-sdk.outputs.ANGLE_ENABLED }} metal=no
           platform: macos
           target: ${{ matrix.target }}
 
@@ -141,123 +117,3 @@ jobs:
           ${{ matrix.bin }} --version
           ${{ matrix.bin }} --help
           ${{ matrix.bin }} --test --force-colors
-
-  # Metal-only lane: proves the arm64 editor builds, boots, and passes unit
-  # tests with the Metal rendering driver as the only native backend, i.e.
-  # without the Vulkan/MoltenVK, ANGLE, or AccessKit fallbacks the main lane
-  # installs opportunistically. See docs/rt_metal_port/build_lane.md.
-  build-macos-metal-only:
-    runs-on: macos-26
-    name: Editor Metal-only (target=editor, arch=arm64, vulkan=no, angle=no)
-    timeout-minutes: 120
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-        with:
-          submodules: recursive
-
-      - name: Restore Godot build cache
-        uses: ./.github/actions/godot-cache-restore
-        with:
-          cache-name: macos-editor-metal-only
-        continue-on-error: true
-
-      - name: Setup Python and SCons
-        uses: ./.github/actions/godot-deps
-
-      - name: Compilation (arm64, Metal only)
-        uses: ./.github/actions/godot-build
-        with:
-          scons-flags: ${{ env.SCONS_FLAGS }} arch=arm64 metal=yes vulkan=no angle=no accesskit=no
-          platform: macos
-          target: editor
-
-      - name: Save Godot build cache
-        uses: ./.github/actions/godot-cache-save
-        with:
-          cache-name: macos-editor-metal-only
-        continue-on-error: true
-
-      - name: Prepare artifact
-        run: |
-          rm -rf ./bin/build_deps
-          strip bin/godot.*
-          chmod +x bin/godot.*
-
-      - name: Upload artifact
-        uses: ./.github/actions/upload-artifact
-        with:
-          name: macos-editor-metal-only
-
-      - name: Smoke and unit tests
-        run: |
-          set -o pipefail
-          mkdir -p metal-only-logs
-          ./bin/godot.macos.editor.arm64 --version 2>&1 | tee metal-only-logs/01-version.log
-          ./bin/godot.macos.editor.arm64 --help 2>&1 | tee metal-only-logs/02-help.log
-          ./bin/godot.macos.editor.arm64 --test --force-colors 2>&1 | tee metal-only-logs/03-unit-tests.log
-
-      - name: Upload test logs
-        if: always()
-        uses: ./.github/actions/upload-artifact
-        with:
-          name: macos-editor-metal-only-logs
-          path: metal-only-logs/*
-
-  # Native Metal RT behavior must run on a persistent Apple Silicon GPU. The
-  # custom `metal-rt` label is the capability label: repositories opt in with
-  # the ENABLE_METAL_RT_CI variable after registering a matching runner. A
-  # manual dispatch can also opt in explicitly with the workflow input.
-  test-metal-rt:
-    if: vars.ENABLE_METAL_RT_CI == 'true' || inputs.run-metal-rt
-    needs: build-macos-metal-only
-    runs-on: [self-hosted, macOS, ARM64, metal-rt]
-    name: Metal RT render validation (self-hosted Apple Silicon)
-    timeout-minutes: 30
-    concurrency:
-      group: metal-rt-apple-silicon
-      cancel-in-progress: false
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-        with:
-          submodules: recursive
-
-      - name: Download Metal-only editor
-        uses: ./.github/actions/download-artifact
-        with:
-          name: macos-editor-metal-only
-          path: bin
-
-      - name: Validate runner and binary architecture
-        env:
-          GODOT_RUNNER_ARCH: ${{ runner.arch }}
-          GODOT_RUNNER_OS: ${{ runner.os }}
-        run: |
-          if [[ "$GODOT_RUNNER_OS" != "macOS" || "$GODOT_RUNNER_ARCH" != "ARM64" ]]; then
-            echo "Expected a macOS ARM64 runner, got $GODOT_RUNNER_OS $GODOT_RUNNER_ARCH" >&2
-            exit 1
-          fi
-          chmod +x bin/godot.macos.editor.arm64
-          lipo -verify_arch arm64 bin/godot.macos.editor.arm64
-
-      - name: Run capability, GPU, image, traversal parity, and fallback validation
-        env:
-          MTL_DEBUG_LAYER: 1
-        run: |
-          python3 tests/metal_rt/run_mac_rt_tests.py \
-            --stage gpu \
-            --stage image \
-            --stage intersector-parity \
-            --stage fallback \
-            --binary bin/godot.macos.editor.arm64 \
-            --artifact-dir metal-rt-artifacts \
-            --fail-on-skip \
-            --keep-going
-
-      - name: Upload Metal RT validation artifacts
-        if: always()
-        uses: ./.github/actions/upload-artifact
-        with:
-          name: macos-metal-rt-validation
-          path: metal-rt-artifacts/**

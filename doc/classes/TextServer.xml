@@ -572,6 +572,13 @@
 				Returns thickness of the underline in pixels.
 			</description>
 		</method>
+		<method name="font_get_use_missing_glyph" qualifiers="const" keywords="tofu">
+			<return type="bool" />
+			<param index="0" name="font_rid" type="RID" />
+			<description>
+				Returns [code]true[/code], if the font uses a built-in [code].notdef[/code] glyph to substitute missing glyphs.
+			</description>
+		</method>
 		<method name="font_get_used_palette" qualifiers="const">
 			<return type="int" />
 			<param index="0" name="font_rid" type="RID" />
@@ -1089,6 +1096,14 @@
 				Sets thickness of the underline in pixels.
 			</description>
 		</method>
+		<method name="font_set_use_missing_glyph" keywords="tofu">
+			<return type="void" />
+			<param index="0" name="font_rid" type="RID" />
+			<param index="1" name="use_missing_glyph" type="bool" />
+			<description>
+				If set to [code]true[/code], font uses a built-in [code].notdef[/code] glyph to substitute missing glyphs, otherwise a hex code box is used.
+			</description>
+		</method>
 		<method name="font_set_used_palette">
 			<return type="void" />
 			<param index="0" name="font_rid" type="RID" />
@@ -1162,6 +1177,12 @@
 			<return type="String" />
 			<description>
 				Returns the name of the server interface.
+			</description>
+		</method>
+		<method name="get_short_name" qualifiers="const">
+			<return type="String" />
+			<description>
+				Returns the short name of the server interface. This short name can be used as a value for the [code]--text-driver[/code] [url=$DOCS_URL/tutorials/editor/command_line_tutorial.html]command line argument[/url] (the full name is also supported for compatibility, but it must be quoted if it contains spaces).
 			</description>
 		</method>
 		<method name="get_support_data" qualifiers="const">

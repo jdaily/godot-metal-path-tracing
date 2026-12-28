@@ -35,18 +35,20 @@
 #include "core/templates/hashfuncs.h"
 
 /**
- * Implementation of Set using a bidi indexed hash map.
- * Use RBSet instead of this only if the following conditions are met:
+ * Set container using robin hood hashing.
  *
- * - You need to keep an iterator or const pointer to Key and you intend to add/remove elements in the meantime.
- * - Iteration order does matter (via operator<)
+ * Elements are not pointer stable.
+ * The element order is arbitrary.
  *
+ * Elements are relocated by naive memory moves; they must not store their own address (see GH-100509).
+ *
+ * Core container guidance:
+ * https://docs.godotengine.org/en/latest/engine_details/architecture/core_types.html#containers
  */
-
 template <typename TKey,
 		typename Hasher = HashMapHasherDefault,
 		typename Comparator = HashMapComparatorDefault<TKey>>
-class HashSet {
+class _WARN_UNUSED_ HashSet {
 public:
 	static constexpr uint32_t MIN_CAPACITY_INDEX = 2; // Use a prime.
 	static constexpr float MAX_OCCUPANCY = 0.75;
@@ -288,9 +290,8 @@ public:
 		_keys[key_idx].~TKey();
 		_size--;
 		if (key_idx < _size) {
-			// Not the last key, move the last one here to keep keys contiguous.
-			memnew_placement(&_keys[key_idx], TKey(_keys[_size]));
-			_keys[_size].~TKey();
+			// Not the last key, trivially relocate (see GH-100509) the last one here to keep keys contiguous.
+			memcpy((void *)&_keys[key_idx], (const void *)&_keys[_size], sizeof(TKey));
 			_key_idx_to_hash_idx[key_idx] = _key_idx_to_hash_idx[_size];
 			_hash_idx_to_key_idx[_key_idx_to_hash_idx[_size]] = key_idx;
 		}
@@ -350,8 +351,8 @@ public:
 			return *this;
 		}
 
-		_FORCE_INLINE_ bool operator==(const Iterator &b) const { return _keys == b._keys && _key_idx == b._key_idx; }
-		_FORCE_INLINE_ bool operator!=(const Iterator &b) const { return _keys != b._keys || _key_idx != b._key_idx; }
+		_FORCE_INLINE_ bool operator==(const Iterator &p_other) const { return _keys == p_other._keys && _key_idx == p_other._key_idx; }
+		_FORCE_INLINE_ bool operator!=(const Iterator &p_other) const { return _keys != p_other._keys || _key_idx != p_other._key_idx; }
 
 		_FORCE_INLINE_ explicit operator bool() const {
 			return _keys != nullptr;
@@ -380,20 +381,20 @@ public:
 		int32_t _key_idx = -1;
 	};
 
-	_FORCE_INLINE_ Iterator begin() const {
+	_FORCE_INLINE_ Iterator begin() const _LIFETIME_BOUND_ {
 		return _size ? Iterator(_keys, _size, 0) : Iterator();
 	}
-	_FORCE_INLINE_ Iterator end() const {
+	_FORCE_INLINE_ Iterator end() const _LIFETIME_BOUND_ {
 		return Iterator();
 	}
-	_FORCE_INLINE_ Iterator last() const {
+	_FORCE_INLINE_ Iterator last() const _LIFETIME_BOUND_ {
 		if (_size == 0) {
 			return Iterator();
 		}
 		return Iterator(_keys, _size, _size - 1);
 	}
 
-	_FORCE_INLINE_ Iterator find(const TKey &p_key) const {
+	_FORCE_INLINE_ Iterator find(const TKey &p_key) const _LIFETIME_BOUND_ {
 		uint32_t key_idx = 0;
 		bool exists = _lookup_key_idx(p_key, key_idx);
 		if (!exists) {
@@ -410,7 +411,7 @@ public:
 
 	/* Insert */
 
-	Iterator insert(const TKey &p_key) {
+	Iterator insert(const TKey &p_key) _LIFETIME_BOUND_ {
 		uint32_t key_idx = _insert(p_key);
 		return Iterator(_keys, _size, key_idx);
 	}
@@ -489,7 +490,7 @@ public:
 		return !(*this == p_other);
 	}
 
-	HashSet(uint32_t p_initial_capacity) {
+	explicit HashSet(uint32_t p_initial_capacity) {
 		// Capacity can't be 0.
 		_capacity_idx = 0;
 		reserve(p_initial_capacity);

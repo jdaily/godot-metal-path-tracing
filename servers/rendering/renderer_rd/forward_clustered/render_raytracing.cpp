@@ -3472,7 +3472,15 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		// rt_params layout (see RaytracingParamIndex enum):
 		// [0] = VIS_MODE, [1] = SAMPLE_COUNT, [2] = MAX_BOUNCES,
 		// [3] = DENOISER, [14] = LIGHT_COUNT, [15] = FRAME_INDEX
-		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_FRAME_INDEX] = float(p_state->frame_counter++);
+		// Editor startup can render a variable number of frames before a
+		// capture. Keep the RNG sample stable only for exact image comparisons.
+		const uint32_t frame_index = p_state->frame_counter++;
+#ifdef DEBUG_ENABLED
+		static const bool fixed_sample = OS::get_singleton()->get_environment("GODOT_MRT_FIXED_SAMPLE") == "1";
+#else
+		constexpr bool fixed_sample = false;
+#endif
+		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_FRAME_INDEX] = fixed_sample ? 0.0f : float(frame_index);
 
 		// Unjittered VP for motion vectors (matches raster convention).
 		{
@@ -3520,7 +3528,8 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 	// Binding 7: Sky radiance octahedral map (for pathtracing sky sampling).
 	{
 		RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
-		const bool use_octmap_array = owner->is_using_radiance_octmap_array();
+		// The compute lane samples only the first layer through a texture2D.
+		const bool use_octmap_array = !SceneShaderRaytracing::get_singleton()->uses_compute_scene_lane() && owner->is_using_radiance_octmap_array();
 		RID radiance_texture;
 
 		if (p_render_data && p_render_data->environment.is_valid()) {

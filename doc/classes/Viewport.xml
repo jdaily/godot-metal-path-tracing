@@ -13,12 +13,12 @@
 	<tutorials>
 		<link title="Using Viewports">$DOCS_URL/tutorials/rendering/viewports.html</link>
 		<link title="Viewport and canvas transforms">$DOCS_URL/tutorials/2d/2d_transforms.html</link>
-		<link title="GUI in 3D Viewport Demo">https://godotengine.org/asset-library/asset/2807</link>
-		<link title="3D in 2D Viewport Demo">https://godotengine.org/asset-library/asset/2804</link>
-		<link title="2D in 3D Viewport Demo">https://godotengine.org/asset-library/asset/2803</link>
-		<link title="Screen Capture Demo">https://godotengine.org/asset-library/asset/2808</link>
-		<link title="Dynamic Split Screen Demo">https://godotengine.org/asset-library/asset/2806</link>
-		<link title="3D Resolution Scaling Demo">https://godotengine.org/asset-library/asset/2805</link>
+		<link title="GUI in 3D Viewport Demo">https://store.godotengine.org/asset/godot-foundation/gui-in-3d-demo/</link>
+		<link title="3D in 2D Viewport Demo">https://store.godotengine.org/asset/godot-foundation/viewport-3d-in-2d-demo/</link>
+		<link title="2D in 3D Viewport Demo">https://store.godotengine.org/asset/godot-foundation/viewport-2d-in-3d-demo/</link>
+		<link title="Screen Capture Demo">https://store.godotengine.org/asset/godot-foundation/screen-capture-demo/</link>
+		<link title="Dynamic Split Screen Demo">https://store.godotengine.org/asset/godot-foundation/dynamic-split-screen-demo/</link>
+		<link title="3D Resolution Scaling Demo">https://store.godotengine.org/asset/godot-foundation/viewport-3d-resolution-scaling-demo/</link>
 	</tutorials>
 	<methods>
 		<method name="find_world_2d" qualifiers="const">
@@ -127,15 +127,15 @@
 				[codeblocks]
 				[gdscript]
 				func _ready():
-				    await RenderingServer.frame_post_draw
-				    $Viewport.get_texture().get_image().save_png("user://Screenshot.png")
+					await RenderingServer.frame_post_draw
+					$Viewport.get_texture().get_image().save_png("user://Screenshot.png")
 				[/gdscript]
 				[csharp]
 				public async override void _Ready()
 				{
-				    await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
-				    var viewport = GetNode&lt;Viewport&gt;("Viewport");
-				    viewport.GetTexture().GetImage().SavePng("user://Screenshot.png");
+					await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
+					var viewport = GetNode&lt;Viewport&gt;("Viewport");
+					viewport.GetTexture().GetImage().SavePng("user://Screenshot.png");
 				}
 				[/csharp]
 				[/codeblocks]
@@ -386,10 +386,13 @@
 			See also [member ProjectSettings.rendering/anti_aliasing/quality/msaa_3d] and [method RenderingServer.viewport_set_msaa_3d].
 		</member>
 		<member name="oversampling" type="bool" setter="set_use_oversampling" getter="is_using_oversampling" default="true">
-			If [code]true[/code] and one of the following conditions are true: [member SubViewport.size_2d_override_stretch] and [member SubViewport.size_2d_override] are set, [member Window.content_scale_factor] is set and scaling is enabled, [member oversampling_override] is set, font and [DPITexture] oversampling are enabled.
+			If [code]true[/code], tries to enable font and [DPITexture] oversampling. This is only effective when any of the following is true:
+			- [member oversampling_override] is greater than [code]0.0[/code];
+			- For [SubViewport], [member SubViewport.size_2d_override_stretch] and [member SubViewport.size_2d_override] are set;
+			- For [Window], [member Window.content_scale_factor] is set and [member Window.content_scale_mode] is set to either [constant Window.CONTENT_SCALE_MODE_CANVAS_ITEMS] or [constant Window.CONTENT_SCALE_MODE_VIEWPORT].
 		</member>
 		<member name="oversampling_override" type="float" setter="set_oversampling_override" getter="get_oversampling_override" default="0.0">
-			If greater than zero, this value is used as the font oversampling factor, otherwise oversampling is equal to viewport scale.
+			If greater than [code]0.0[/code], this value is used as the font oversampling factor, otherwise the factor is based on the viewport's scale (see also [method get_stretch_transform]).
 		</member>
 		<member name="own_world_3d" type="bool" setter="set_use_own_world_3d" getter="is_using_own_world_3d" default="false">
 			If [code]true[/code], the viewport will use a unique copy of the [World3D] defined in [member world_3d].
@@ -397,17 +400,17 @@
 		<member name="physics_interpolation_mode" type="int" setter="set_physics_interpolation_mode" getter="get_physics_interpolation_mode" overrides="Node" enum="Node.PhysicsInterpolationMode" default="1" />
 		<member name="physics_object_picking" type="bool" setter="set_physics_object_picking" getter="get_physics_object_picking" default="false">
 			If [code]true[/code], the objects rendered by viewport become subjects of mouse picking process.
-			[b]Note:[/b] The number of simultaneously pickable objects is limited to 64 and they are selected in a non-deterministic order, which can be different in each picking process.
+			[b]Note:[/b] The number of [CanvasItem]s pickable by a single input is limited to 64 and they are selected in a non-deterministic order. The number of pickable 3D objects is not limited.
 		</member>
 		<member name="physics_object_picking_first_only" type="bool" setter="set_physics_object_picking_first_only" getter="get_physics_object_picking_first_only" default="false">
 			If [code]true[/code], the input_event signal will only be sent to one physics object in the mouse picking process. If you want to get the top object only, you must also enable [member physics_object_picking_sort].
 			If [code]false[/code], an input_event signal will be sent to all physics objects in the mouse picking process.
-			This applies to 2D CanvasItem object picking only.
+			This applies to [CanvasItem] picking only.
 		</member>
 		<member name="physics_object_picking_sort" type="bool" setter="set_physics_object_picking_sort" getter="get_physics_object_picking_sort" default="false">
-			If [code]true[/code], objects receive mouse picking events sorted primarily by their [member CanvasItem.z_index] and secondarily by their position in the scene tree. If [code]false[/code], the order is undetermined.
+			If [code]true[/code], objects receive mouse picking events sorted primarily by their [member CanvasItem.z_index] and secondarily by their position in the scene tree. If [code]false[/code], the order is non-deterministic.
 			[b]Note:[/b] This setting is disabled by default because of its potential expensive computational cost.
-			[b]Note:[/b] Sorting happens after selecting the pickable objects. Because of the limitation of 64 simultaneously pickable objects, it is not guaranteed that the object with the highest [member CanvasItem.z_index] receives the picking event.
+			[b]Note:[/b] Sorting happens after selecting the pickable objects. If surpassing the maximum of 64 [CanvasItem]s pickable by a single input, it is not guaranteed that the object with the highest [member CanvasItem.z_index] receives the picking event.
 		</member>
 		<member name="positional_shadow_atlas_16_bits" type="bool" setter="set_positional_shadow_atlas_16_bits" getter="get_positional_shadow_atlas_16_bits" default="true">
 			Use 16 bits for the omni/spot shadow depth map. Enabling this results in shadows having less precision and may result in shadow acne, but can lead to performance improvements on some devices.
@@ -425,7 +428,7 @@
 			The subdivision amount of the fourth quadrant on the shadow atlas.
 		</member>
 		<member name="positional_shadow_atlas_size" type="int" setter="set_positional_shadow_atlas_size" getter="get_positional_shadow_atlas_size" default="2048">
-			The shadow atlas' resolution (used for omni and spot lights). The value is rounded up to the nearest power of 2.
+			The shadow atlas's resolution (used for omni and spot lights). The final value is rounded up to the nearest power of 2.
 			[b]Note:[/b] If this is set to [code]0[/code], no positional shadows will be visible at all. This can improve performance significantly on low-end systems by reducing both the CPU and GPU load (as fewer draw calls are needed to draw the scene without shadows).
 		</member>
 		<member name="scaling_3d_mode" type="int" setter="set_scaling_3d_mode" getter="get_scaling_3d_mode" enum="Viewport.Scaling3DMode" default="0">
@@ -434,7 +437,9 @@
 		</member>
 		<member name="scaling_3d_scale" type="float" setter="set_scaling_3d_scale" getter="get_scaling_3d_scale" default="1.0">
 			Scales the 3D render buffer based on the viewport size uses an image filter specified in [member ProjectSettings.rendering/scaling_3d/mode] to scale the output image to the full viewport size. Values lower than [code]1.0[/code] can be used to speed up 3D rendering at the cost of quality (undersampling). Values greater than [code]1.0[/code] are only valid for bilinear mode and can be used to improve 3D rendering quality at a high performance cost (supersampling). See also [member ProjectSettings.rendering/anti_aliasing/quality/msaa_3d] for multi-sample antialiasing, which is significantly cheaper but only smooths the edges of polygons.
-			When using FSR upscaling, AMD recommends exposing the following values as preset options to users "Ultra Quality: 0.77", "Quality: 0.67", "Balanced: 0.59", "Performance: 0.5" instead of exposing the entire scale.
+			When using FSR upscaling, AMD recommends exposing the following values as preset options to users instead of exposing the entire scale:
+			- FSR 1.0: "Ultra Quality: 0.77", "Quality: 0.67", "Balanced: 0.59", and "Performance: 0.5".
+			- FSR 2.2: "Quality: 0.67", "Balanced: 0.59", "Performance: 0.5", and "Ultra Performance: 0.33".
 			To control this property on the root viewport, set the [member ProjectSettings.rendering/scaling_3d/scale] project setting.
 		</member>
 		<member name="screen_space_aa" type="int" setter="set_screen_space_aa" getter="get_screen_space_aa" enum="Viewport.ScreenSpaceAA" default="0">
