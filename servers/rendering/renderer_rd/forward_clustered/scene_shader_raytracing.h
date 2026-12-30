@@ -60,7 +60,7 @@ public:
 		return SceneRoute::UNAVAILABLE;
 	}
 	static uint32_t sanitize_compute_rt_flags(uint32_t p_rt_flags) {
-		return p_rt_flags & ~(RT_FLAG_DEBUG_VIS_ENABLED | RT_FLAG_SER_ENABLED | RT_FLAG_FOG_ENABLED);
+		return p_rt_flags & ~(RT_FLAG_DEBUG_VIS_ENABLED | RT_FLAG_SHADE_PASS | RT_FLAG_SER_ENABLED | RT_FLAG_FOG_ENABLED);
 	}
 	struct ComputeMaterialVariantKey {
 		uint32_t rt_flags = 0;
@@ -156,6 +156,10 @@ public:
 		RT_FLAG_OPAQUE_SHADOWS = (1 << 7),
 		// Pipeline-lane optimization: use inline ray queries for shadow rays.
 		RT_FLAG_RAY_QUERY_SHADOWS_ENABLED = (1 << 8),
+		// Compute-only scheduling. A wavefront dispatch either traces triangle
+		// intersections or shades the results of that traversal.
+		RT_FLAG_WAVEFRONT = (1 << 9),
+		RT_FLAG_SHADE_PASS = (1 << 10),
 	};
 
 	constexpr static uint32_t RT_SAMPLE_COUNT_SHIFT = 21;
@@ -495,6 +499,9 @@ public:
 	struct PipelineBundle {
 		RID pipeline; // RD::free_rid on swap (deferred internally).
 		RID hit_sbt; // RD::free_rid on swap.
+		RID shade_pipeline;
+		RID shade_hit_sbt;
+		void release_pipelines();
 		RID base_shader; // Immutable for variant lifetime; uniform_set is bound to this.
 		bool owns_base_shader = false; // Generated Metal material variants are owned here.
 		uint64_t base_shader_cache_key = 0; // Nonzero: base_shader is a compute_variant_cache reference, not owned.
@@ -515,6 +522,7 @@ public:
 	HashMap<uint32_t, PipelineBundle> pipeline_bundles;
 	RID compute_shader_version;
 	bool compute_scene_lane = false;
+	bool wavefront_enabled = false;
 	bool scene_shader_ready = false;
 	uint32_t material_generation = 0;
 	uint32_t compute_variant_compile_count = 0;
@@ -631,6 +639,19 @@ public:
 	void invalidate_pipeline_bundles();
 	bool is_scene_shader_ready() const { return scene_shader_ready; }
 	bool uses_compute_scene_lane() const { return compute_scene_lane; }
+	bool uses_wavefront() const { return wavefront_enabled; }
+	static bool can_split_queries(uint32_t p_flags, bool p_procedural) {
+		return !p_procedural && rt_flags_get_sample_count(p_flags) == 1;
+	}
+	static bool needs_shade_pipeline(uint32_t p_flags) {
+		return (p_flags & (RT_FLAG_WAVEFRONT | RT_FLAG_GUIDE_PASS)) == RT_FLAG_WAVEFRONT;
+	}
+	static int compute_mode(uint32_t p_flags) {
+		if (p_flags & RT_FLAG_GUIDE_PASS) {
+			return (p_flags & RT_FLAG_WAVEFRONT) ? 3 : 1;
+		}
+		return (p_flags & RT_FLAG_WAVEFRONT) ? 2 : 0;
+	}
 	uint32_t get_material_generation() const { return material_generation; }
 	uint32_t get_compute_variant_compile_count() const { return compute_variant_compile_count; }
 	uint32_t get_compute_variant_cache_hit_count() const { return compute_variant_cache_hit_count; }

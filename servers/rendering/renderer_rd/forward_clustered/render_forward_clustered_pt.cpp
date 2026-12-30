@@ -217,6 +217,11 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 					rt_flags |= SceneShaderRaytracing::RT_FLAG_ALL_OPAQUE;
 				}
 			}
+			if (raytracing->get_shader()->uses_wavefront() &&
+					SceneShaderRaytracing::can_split_queries(rt_flags, rt_state->traversal_has_procedural_instances) &&
+					rt_state->prepare_wavefront_paths(rb->get_internal_size())) {
+				rt_flags |= SceneShaderRaytracing::RT_FLAG_WAVEFRONT;
+			}
 			rt_uniform_set = raytracing->update_uniform_set(rt_state, p_render_data, rt_flags);
 			rt_guide_uniform_set = rt_state->guide_uniform_set;
 		}
@@ -367,43 +372,68 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 
 		// rt_flags was computed at TLAS-build time above and matches what
 		// update_uniform_set used, so pipeline + uniform set stay in sync.
-		RID rt_pipeline = raytracing->get_shader()->get_raytracing_pipeline(rt_flags);
-		if (!rt_pipeline.is_valid()) {
+		const bool split = (rt_flags & SceneShaderRaytracing::RT_FLAG_WAVEFRONT) != 0;
+		const auto &bundle = raytracing->get_shader()->ensure_pipeline_bundle(rt_flags);
+		const RID rt_pipeline = bundle.pipeline;
+		const RID shade_pipeline = bundle.shade_pipeline;
+		const RID rt_sbt = bundle.hit_sbt;
+		const RID shade_sbt = bundle.shade_hit_sbt;
+		if (!rt_pipeline.is_valid() || (split && !shade_pipeline.is_valid())) {
 			ERR_PRINT_ONCE_ED("Failed to get raytracing pipeline. Aborting render.");
 			return;
 		}
-		RD::RaytracingListID raytracing_list = RD::get_singleton()->raytracing_list_begin();
-		RD::get_singleton()->raytracing_list_bind_raytracing_pipeline(raytracing_list, rt_pipeline);
-		RD::get_singleton()->raytracing_list_bind_uniform_set(raytracing_list, rt_uniform_set, 0);
 
-		// Bindless set 1 can be unset when no bindless textures are live
-		RID bindless_set = raytracing->get_bindless_uniform_set();
-		if (bindless_set.is_valid()) {
-			RD::get_singleton()->raytracing_list_bind_uniform_set(raytracing_list, bindless_set, 1);
-		}
-
-		// Make sure BDA referenced buffers are registered as dependencies -- these cannot be inferred by the draw graph.
-		raytracing->register_raytracing_buffer_dependencies(raytracing_list);
-
-		// Raytracing dispatches at internal (pre-upscale) size
-		Size2i rt_size = rb->get_internal_size();
-		RD::get_singleton()->raytracing_list_trace_rays(raytracing_list, 0, raytracing->get_shader()->get_hit_sbt(rt_flags), rt_size.width, rt_size.height, 1);
-		RD::get_singleton()->raytracing_list_end();
-
+		const RID bindless_set = raytracing->get_bindless_uniform_set();
+		const Size2i rt_size = rb->get_internal_size();
+		RID guide_pipeline;
+		RID guide_sbt;
 		if (rt_guide_uniform_set.is_valid() && raytracing->get_shader()->uses_compute_scene_lane()) {
 			const uint32_t guide_flags = rt_flags | SceneShaderRaytracing::RT_FLAG_GUIDE_PASS;
-			RID guide_pipeline = raytracing->get_shader()->get_raytracing_pipeline(guide_flags);
+			guide_pipeline = raytracing->get_shader()->get_raytracing_pipeline(guide_flags);
+			guide_sbt = raytracing->get_shader()->get_hit_sbt(guide_flags);
+		}
+		auto dispatch = [&](RID p_pipeline, RID p_sbt, RID p_set, uint32_t p_bounce, uint32_t p_row, uint32_t p_rows) {
+			RD *rd = RD::get_singleton();
+			RD::RaytracingListID list = rd->raytracing_list_begin();
+			rd->raytracing_list_bind_raytracing_pipeline(list, p_pipeline);
+			rd->raytracing_list_bind_uniform_set(list, p_set, 0);
+			if (bindless_set.is_valid()) {
+				rd->raytracing_list_bind_uniform_set(list, bindless_set, 1);
+			}
+			if (split) {
+				const uint32_t constants[4] = { p_bounce, p_row, p_rows, 0 };
+				rd->raytracing_list_set_push_constant(list, constants, sizeof(constants));
+			}
+			// Buffer device addresses are invisible to the graph.
+			raytracing->register_raytracing_buffer_dependencies(list);
+			rd->raytracing_list_trace_rays(list, 0, p_sbt, rt_size.width, p_rows, 1);
+			rd->raytracing_list_end();
+		};
+
+		if (split) {
+			// Separate lists let the graph order writes to the shared path buffer.
+			const uint32_t max_bounces = SceneShaderRaytracing::rt_flags_get_max_bounces(rt_flags);
+			const int rows = RTViewportState::wavefront_rows(rt_size);
+			for (int row = 0; row < rt_size.height; row += rows) {
+				const int count = MIN(rows, rt_size.height - row);
+				for (uint32_t bounce = 0; bounce <= max_bounces; bounce++) {
+					dispatch(rt_pipeline, rt_sbt, rt_uniform_set, bounce, row, count);
+					if (bounce == 0 && guide_pipeline.is_valid()) {
+						dispatch(guide_pipeline, guide_sbt, rt_guide_uniform_set, 0, row, count);
+					}
+					dispatch(shade_pipeline, shade_sbt, rt_uniform_set, bounce, row, count);
+				}
+			}
+			static bool reported_wavefront = false;
+			if (!reported_wavefront) {
+				print_verbose("METAL_RT_WAVEFRONT=active");
+				reported_wavefront = true;
+			}
+		} else {
+			dispatch(rt_pipeline, rt_sbt, rt_uniform_set, 0, 0, rt_size.height);
 			if (guide_pipeline.is_valid()) {
 				RENDER_TIMESTAMP("Denoiser Guides");
-				RD::RaytracingListID guide_list = RD::get_singleton()->raytracing_list_begin();
-				RD::get_singleton()->raytracing_list_bind_raytracing_pipeline(guide_list, guide_pipeline);
-				RD::get_singleton()->raytracing_list_bind_uniform_set(guide_list, rt_guide_uniform_set, 0);
-				if (bindless_set.is_valid()) {
-					RD::get_singleton()->raytracing_list_bind_uniform_set(guide_list, bindless_set, 1);
-				}
-				raytracing->register_raytracing_buffer_dependencies(guide_list);
-				RD::get_singleton()->raytracing_list_trace_rays(guide_list, 0, raytracing->get_shader()->get_hit_sbt(guide_flags), rt_size.width, rt_size.height, 1);
-				RD::get_singleton()->raytracing_list_end();
+				dispatch(guide_pipeline, guide_sbt, rt_guide_uniform_set, 0, 0, rt_size.height);
 			}
 		}
 

@@ -65,6 +65,8 @@ var fixture_nodes: Array[Node3D] = []
 
 
 func _ready() -> void:
+	if OS.get_environment("GODOT_MRT_WAVEFRONT_COMPARE") == "1":
+		environment.pathtracing_samples_per_pixel = 1
 	_build_material_fixtures()
 	camera.look_at_from_position(Vector3(0.0, 4.2, 9.0), Vector3(0.0, 0.7, 0.0))
 	camera.make_current()
@@ -232,7 +234,7 @@ func _write_manifest() -> void:
 		"resolution": [CAPTURE_SIZE.x, CAPTURE_SIZE.y],
 		"color_space": "viewport_srgb",
 		"format": "rgba8_png",
-		"samples_per_pixel": 4,
+		"samples_per_pixel": environment.pathtracing_samples_per_pixel,
 		"max_bounces": 2,
 		"denoiser": "none",
 		"material_matrix": ["opaque", "alpha_scissor", "double_sided", "textured", "custom_uniform_texture"],

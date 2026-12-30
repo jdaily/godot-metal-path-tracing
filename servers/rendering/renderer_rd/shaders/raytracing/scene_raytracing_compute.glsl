@@ -538,6 +538,65 @@ void compute_primary_ray(uvec2 pixel, uvec2 image_size, out vec3 r_origin, out v
 	r_direction = (inv_view * vec4(normalize(target.xyz), 0.0)).xyz;
 }
 
+#ifdef WAVEFRONT_MODE
+// One 80-byte record per pixel. A ray owns the same slot at every stage.
+// Keep all path values at full precision, including the random stream.
+struct WavefrontPath {
+	vec3 origin;
+	uint seed;
+	vec3 direction;
+	uint diffuse_bounces;
+	vec3 throughput;
+	uint state;
+	vec3 radiance;
+	float distance;
+	uvec2 indices;
+	vec2 barycentrics;
+};
+layout(set = 0, binding = 34, std430) buffer WavefrontPaths {
+	WavefrontPath paths[];
+};
+layout(push_constant, std430) uniform WavefrontDispatch {
+	uint bounce;
+	uint row;
+	uint rows;
+	uint pad2;
+} dispatch_data;
+
+#define RT_FLAG_SHADE_PASS (1u << 10)
+const uint PATH_FINISHED = 0u;
+const uint PATH_ACTIVE = 1u;
+const uint PATH_MISS = 2u;
+const uint PATH_FRONT = 3u;
+const uint PATH_BACK = 4u;
+
+void store_intersection(uint index, vec3 origin, vec3 direction) {
+	ComputeHit hit;
+	if (!trace_material(origin, direction, 10000.0, hit)) {
+		paths[index].state = PATH_MISS;
+		return;
+	}
+	paths[index].state = hit.front_face ? PATH_FRONT : PATH_BACK;
+	paths[index].distance = hit.t;
+	paths[index].indices = uvec2(hit.geometry_idx, hit.primitive_idx);
+	paths[index].barycentrics = hit.barycentrics;
+}
+
+bool load_intersection(uint index, out ComputeHit hit) {
+	if (paths[index].state == PATH_MISS) {
+		return false;
+	}
+	hit.t = paths[index].distance;
+	hit.geometry_idx = paths[index].indices.x;
+	hit.primitive_idx = paths[index].indices.y;
+	hit.barycentrics = paths[index].barycentrics;
+	hit.front_face = paths[index].state == PATH_FRONT;
+	hit.hit_kind = hit.front_face ? 0xFEu : 0xFFu;
+	hit.procedural = false;
+	return true;
+}
+#endif
+
 #ifdef GUIDE_PASS_MODE
 
 // Denoiser guide pass: a standalone kernel that re-traces only the coherent
@@ -549,6 +608,12 @@ void compute_primary_ray(uvec2 pixel, uvec2 image_size, out vec3 r_origin, out v
 // a few ms of coherent primary-ray work.
 void main() {
 	uvec2 pixel = gl_GlobalInvocationID.xy;
+#ifdef WAVEFRONT_MODE
+	if (pixel.y >= dispatch_data.rows) {
+		return;
+	}
+	pixel.y += dispatch_data.row;
+#endif
 	uvec2 image_size = uvec2(imageSize(image));
 	if (any(greaterThanEqual(pixel, image_size))) {
 		return;
@@ -559,7 +624,13 @@ void main() {
 	compute_primary_ray(pixel, image_size, primary_origin, primary_direction);
 
 	ComputeHit hit;
-	if (!trace_material(primary_origin, primary_direction, 10000.0, hit)) {
+	// The split guide pass runs between primary traversal and shading.
+#ifdef WAVEFRONT_MODE
+	bool found = load_intersection(gl_GlobalInvocationID.y * image_size.x + pixel.x, hit);
+#else
+	bool found = trace_material(primary_origin, primary_direction, 10000.0, hit);
+#endif
+	if (!found) {
 		vec3 sky_color = sample_environment(primary_direction);
 		imageStore(denoiser_diffuse_albedo, ivec2(pixel), vec4(sky_color, 1.0));
 		imageStore(denoiser_specular_albedo, ivec2(pixel), vec4(0.0));
@@ -608,6 +679,12 @@ void main() {
 
 void main() {
 	uvec2 pixel = gl_GlobalInvocationID.xy;
+#ifdef WAVEFRONT_MODE
+	if (pixel.y >= dispatch_data.rows) {
+		return;
+	}
+	pixel.y += dispatch_data.row;
+#endif
 	uvec2 image_size = uvec2(imageSize(image));
 	if (any(greaterThanEqual(pixel, image_size))) {
 		return;
@@ -640,9 +717,38 @@ void main() {
 		vec3 ray_origin = primary_origin;
 		vec3 ray_direction = primary_direction;
 
-		[[dont_unroll]] for (uint bounce = 0u; bounce <= max_bounces; bounce++) {
+#ifdef WAVEFRONT_MODE
+		uint path_index = gl_GlobalInvocationID.y * image_size.x + pixel.x;
+		uint first_bounce = dispatch_data.bounce;
+		uint last_bounce = first_bounce;
+		if (first_bounce > 0u) {
+			if (paths[path_index].state == PATH_FINISHED) {
+				return;
+			}
+			ray_origin = paths[path_index].origin;
+			ray_direction = paths[path_index].direction;
+			throughput = paths[path_index].throughput;
+			radiance = paths[path_index].radiance;
+			rng_state = paths[path_index].seed;
+			diffuse_bounces = paths[path_index].diffuse_bounces;
+		}
+		if ((RT_FLAGS & RT_FLAG_SHADE_PASS) == 0u) {
+			store_intersection(path_index, ray_origin, ray_direction);
+			return;
+		}
+#else
+		uint first_bounce = 0u;
+		uint last_bounce = max_bounces;
+#endif
+
+		[[dont_unroll]] for (uint bounce = first_bounce; bounce <= last_bounce; bounce++) {
 			ComputeHit hit;
-			if (!trace_material(ray_origin, ray_direction, 10000.0, hit)) {
+#ifdef WAVEFRONT_MODE
+			bool found = load_intersection(path_index, hit);
+#else
+			bool found = trace_material(ray_origin, ray_direction, 10000.0, hit);
+#endif
+			if (!found) {
 				if (visualization_mode == 23 || visualization_mode == 24 || visualization_mode == 25 || visualization_mode == 26) {
 					break;
 				}
@@ -732,7 +838,21 @@ void main() {
 						brdf_material, rng_state, throughput, diffuse_bounces, ray_origin, ray_direction)) {
 				break;
 			}
+#ifdef WAVEFRONT_MODE
+			paths[path_index].origin = ray_origin;
+			paths[path_index].direction = ray_direction;
+			paths[path_index].throughput = throughput;
+			paths[path_index].radiance = radiance;
+			paths[path_index].seed = rng_state;
+			paths[path_index].diffuse_bounces = diffuse_bounces;
+			paths[path_index].state = PATH_ACTIVE;
+			return;
+#endif
 		}
+#ifdef WAVEFRONT_MODE
+		// A miss, debug return or terminated path writes its pixel just once.
+		paths[path_index].state = PATH_FINISHED;
+#endif
 
 		total_radiance += radiance;
 	}

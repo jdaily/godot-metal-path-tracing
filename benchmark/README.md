@@ -199,3 +199,35 @@ the owner's RID. Release the scene and guide sets together and tolerate
 resources invalidated earlier through dependency teardown. The isolated
 change passed 40 Metal CPU tests and the three validation readbacks.
 This test measures resource lifetime. It establishes no speedup.
+
+### Split Metal compute queries by bounce
+
+Set `GODOT_MTL_RT_WAVEFRONT=1` before launch to opt into one-sample
+triangle scenes on the Metal compute route. Leave it unset for the
+existing schedule. Procedural geometry and multisampling retain that
+schedule. Use `--verbose` to confirm `METAL_RT_WAVEFRONT=active`.
+
+Trace and shade have separate dispatches and share a shader generation.
+The guide pass reads the primary intersection before shading replaces it.
+Full-precision path state uses 80 bytes per pixel in a per-viewport buffer
+bounded at 80 MiB. At 1920 × 1080 the strips are 544 and 536 rows. Each
+strip uses absolute image coordinates for sampling and local buffer indices.
+
+From the engine root run the fixed-sample comparison with a fresh output directory.
+
+```sh
+python3 tests/metal_rt/run_mac_rt_tests.py --stage caps --stage intersector-parity \
+  --parity-lane wavefront --binary "$PWD/bin/godot.macos.editor.arm64" \
+  --artifact-dir "$PWD/bin/wavefront-validation"
+```
+
+On M2 Pro the integrated build matched all ten geometry and material
+images exactly, including reload, with synchronous compilation in the
+temporary project. The CPU suite passed 42 cases. For a separate Metal
+validation check, fill the view with an emissive panel, resize the viewport
+from 513 × 289 to 1441 × 733 and back, disable and re-enable guides, and
+switch to two samples and back. Read back both sides of the strip boundary
+and the last row. The 13-row final dispatch and four readbacks passed.
+These checks establish scheduling and image parity on the tested device.
+Check asynchronous material warmup, history rejection, motion and display
+presentation independently before making frame rate or quality claims.

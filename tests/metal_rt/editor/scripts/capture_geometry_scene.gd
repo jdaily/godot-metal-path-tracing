@@ -29,6 +29,8 @@ var visibility_fixture: MeshInstance3D
 
 
 func _ready() -> void:
+	if OS.get_environment("GODOT_MRT_WAVEFRONT_COMPARE") == "1":
+		environment.pathtracing_samples_per_pixel = 1
 	if (
 		Engine.is_editor_hint()
 		and OS.get_environment("GODOT_MRT_EDITOR_CAPTURE") == "1"
@@ -267,7 +269,7 @@ func _write_manifest() -> void:
 		"resolution": [CAPTURE_SIZE.x, CAPTURE_SIZE.y],
 		"color_space": "viewport_srgb",
 		"format": "rgba8_png",
-		"samples_per_pixel": 4,
+		"samples_per_pixel": environment.pathtracing_samples_per_pixel,
 		"max_bounces": 2,
 		"denoiser": "none",
 		"geometry_matrix": [

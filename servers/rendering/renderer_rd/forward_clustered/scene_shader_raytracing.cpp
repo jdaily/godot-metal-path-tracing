@@ -371,16 +371,23 @@ SceneShaderRaytracing::~SceneShaderRaytracing() {
 	singleton = nullptr;
 }
 
+void SceneShaderRaytracing::PipelineBundle::release_pipelines() {
+	for (RID rid : { hit_sbt, shade_hit_sbt, pipeline, shade_pipeline }) {
+		if (rid.is_valid()) {
+			RD::get_singleton()->free_rid(rid);
+		}
+	}
+	hit_sbt = RID();
+	shade_hit_sbt = RID();
+	pipeline = RID();
+	shade_pipeline = RID();
+}
+
 void SceneShaderRaytracing::invalidate_pipeline_bundles() {
 	// Bundles own HG + base_shader RIDs; free_rid is deferred-safe for in-flight frames.
 	for (KeyValue<uint32_t, PipelineBundle> &kv : pipeline_bundles) {
 		PipelineBundle &b = kv.value;
-		if (b.hit_sbt.is_valid()) {
-			RD::get_singleton()->free_rid(b.hit_sbt);
-		}
-		if (b.pipeline.is_valid()) {
-			RD::get_singleton()->free_rid(b.pipeline);
-		}
+		b.release_pipelines();
 		for (const RID &rid : b.per_hg_shaders) {
 			if (rid.is_valid()) {
 				RD::get_singleton()->free_rid(rid);
@@ -432,13 +439,99 @@ struct SceneShaderRaytracing::PipelineBuildTask {
 // Compute-lane aggregate task (worker: source assembly + SPIR-V + MSL lowering
 // + pipeline; main thread: SBT + generation-checked swap). Single-lane.
 
+// Trace and shade must publish the same material generation, including
+// during a hot reload. Build both specializations on the worker, allocate
+// their SBTs on the render thread, then install the pair or discard both.
+struct RTComputePipelines {
+	RID trace;
+	RID shade;
+
+	bool build(RID p_shader, uint32_t p_flags, uint32_t p_slots) {
+		LocalVector<RD::HitGroup> hit_groups;
+		hit_groups.resize(p_slots + 1);
+		for (RD::HitGroup &group : hit_groups) {
+			group = RD::HitGroup();
+		}
+
+		auto create = [&](uint32_t p_specialization) {
+			Vector<RD::PipelineSpecializationConstant> constants;
+			RD::PipelineSpecializationConstant sc;
+			sc.constant_id = 0;
+			sc.type = RD::PIPELINE_SPECIALIZATION_CONSTANT_TYPE_INT;
+			sc.int_value = (int)p_specialization;
+			constants.push_back(sc);
+			RD::PipelineShader raygen = { p_shader, constants };
+			return RD::get_singleton()->raytracing_pipeline_create(
+					{ &raygen, 1 }, {}, { hit_groups.ptr(), (uint64_t)hit_groups.size() }, 1);
+		};
+
+		trace = create(p_flags);
+		if (trace.is_valid() && SceneShaderRaytracing::needs_shade_pipeline(p_flags)) {
+			shade = create(p_flags | SceneShaderRaytracing::RT_FLAG_SHADE_PASS);
+			return shade.is_valid();
+		}
+		return trace.is_valid();
+	}
+
+	void clear() {
+		if (trace.is_valid()) {
+			RD::get_singleton()->free_rid(trace);
+			trace = RID();
+		}
+		if (shade.is_valid()) {
+			RD::get_singleton()->free_rid(shade);
+			shade = RID();
+		}
+	}
+
+	bool install(SceneShaderRaytracing::PipelineBundle &r_bundle, uint32_t p_slots) {
+		// Empty hit groups preserve TLAS slot identity plus one sentinel.
+		static constexpr uint32_t HIT_SBT_CAPACITY = 4096;
+		const uint32_t size = MAX(HIT_SBT_CAPACITY, p_slots + 1);
+		LocalVector<uint32_t> indices;
+		indices.resize(size);
+		for (uint32_t i = 0; i < size; i++) {
+			indices[i] = MIN(i, p_slots);
+		}
+		auto create_table = [&](RID p_pipeline) {
+			RD *rd = RD::get_singleton();
+			RID table = rd->hit_sbt_create(p_pipeline, size);
+			if (table.is_valid()) {
+				RD::HitShaderBindingTableRange range = rd->hit_sbt_range_alloc(table, size);
+				if (!range || rd->hit_sbt_range_update(table, range, 0, indices) != OK) {
+					rd->free_rid(table);
+					return RID();
+				}
+			}
+			return table;
+		};
+
+		const RID trace_table = create_table(trace);
+		if (!trace_table.is_valid()) {
+			return false;
+		}
+		const RID shade_table = shade.is_valid() ? create_table(shade) : RID();
+		if (shade.is_valid() && !shade_table.is_valid()) {
+			RD::get_singleton()->free_rid(trace_table);
+			return false;
+		}
+		r_bundle.release_pipelines();
+		r_bundle.pipeline = trace;
+		r_bundle.shade_pipeline = shade;
+		r_bundle.hit_sbt = trace_table;
+		r_bundle.shade_hit_sbt = shade_table;
+		trace = RID();
+		shade = RID();
+		return true;
+	}
+};
+
 struct SceneShaderRaytracing::ComputeBuildTask {
 	uint32_t rt_flags = 0;
 	int compute_variant = 0;
 	uint32_t generation = 0; // material_generation snapshot at enqueue.
 	uint32_t slot_count = 0; // hit_group_slots size at enqueue.
 	String source_template;
-	Vector<RD::PipelineSpecializationConstant> spec_constants;
 
 	struct SlotSnapshot {
 		uint32_t index = 0;
@@ -458,7 +551,7 @@ struct SceneShaderRaytracing::ComputeBuildTask {
 	LocalVector<uint8_t> final_active;
 	uint64_t final_key = 0;
 	RID new_shader; // Owned by the task until adopted or dropped.
-	RID new_pipeline;
+	RTComputePipelines pipelines;
 	LocalVector<uint32_t> failed_slots;
 	LocalVector<String> failed_errors;
 	uint32_t compile_count = 0;
@@ -943,7 +1036,7 @@ const SceneShaderRaytracing::PipelineBundle &SceneShaderRaytracing::ensure_pipel
 	if (compute_scene_lane) {
 		ERR_FAIL_COND_V(!compute_shader_version.is_valid(), EMPTY_BUNDLE);
 		PipelineBundle &bundle = pipeline_bundles[p_rt_flags];
-		const int compute_variant = (p_rt_flags & RT_FLAG_GUIDE_PASS) != 0 ? 1 : 0;
+		const int compute_variant = compute_mode(p_rt_flags);
 		bundle.base_shader = compute_shader.version_get_shader(compute_shader_version, compute_variant);
 		if (!bundle.base_shader.is_valid() || !_build_compute_bundle(p_rt_flags, bundle)) {
 			return EMPTY_BUNDLE;
@@ -1313,59 +1406,13 @@ bool SceneShaderRaytracing::_build_compute_bundle(uint32_t p_rt_flags, PipelineB
 	_bundle_resize_for_slots(r_bundle);
 	const uint32_t slot_count = hit_group_slots.size();
 
-	Vector<RD::PipelineSpecializationConstant> spec_constants;
-	RD::PipelineSpecializationConstant sc;
-	sc.constant_id = 0;
-	sc.type = RD::PIPELINE_SPECIALIZATION_CONSTANT_TYPE_INT;
-	sc.int_value = (int)p_rt_flags;
-	spec_constants.push_back(sc);
-
-	RD::PipelineShader compute_raygen = { r_bundle.base_shader, spec_constants };
-	const RD::HitGroup empty_hit_group;
-	LocalVector<RD::HitGroup> hit_groups;
-	// Compute hit execution is inlined. Keep one empty record per material slot
-	// plus a sentinel so TLAS/SBT identity remains stable across both routes.
-	hit_groups.resize(slot_count + 1);
-	for (uint32_t i = 0; i < hit_groups.size(); i++) {
-		hit_groups[i] = empty_hit_group;
-	}
-
-	RID pipeline = RD::get_singleton()->raytracing_pipeline_create(
-			{ &compute_raygen, 1 }, {}, { hit_groups.ptr(), (uint64_t)hit_groups.size() }, 1);
-	if (!pipeline.is_valid()) {
+	RTComputePipelines pipelines;
+	if (!pipelines.build(r_bundle.base_shader, p_rt_flags, slot_count) || !pipelines.install(r_bundle, slot_count)) {
+		pipelines.clear();
 		WARN_PRINT(vformat("RT: Metal material compute pipeline creation failed for variant 0x%x.", p_rt_flags));
 		return false;
 	}
-	RD::get_singleton()->set_resource_name(pipeline, String("RT Metal Material Compute [flags=") + itos(p_rt_flags) + ", generation=" + itos(material_generation) + "]");
-
-	static constexpr uint32_t HIT_SBT_CAPACITY = 4096;
-	uint32_t sbt_size = MAX(HIT_SBT_CAPACITY, slot_count + 1);
-	RID hit_sbt = RD::get_singleton()->hit_sbt_create(pipeline, sbt_size);
-	if (!hit_sbt.is_valid()) {
-		RD::get_singleton()->free_rid(pipeline);
-		return false;
-	}
-	RD::HitShaderBindingTableRange range = RD::get_singleton()->hit_sbt_range_alloc(hit_sbt, sbt_size);
-	if (!range) {
-		RD::get_singleton()->free_rid(hit_sbt);
-		RD::get_singleton()->free_rid(pipeline);
-		return false;
-	}
-	LocalVector<uint32_t> indices;
-	indices.resize(sbt_size);
-	for (uint32_t i = 0; i < sbt_size; i++) {
-		indices[i] = i < slot_count ? i : slot_count;
-	}
-	RD::get_singleton()->hit_sbt_range_update(hit_sbt, range, 0, indices);
-
-	if (r_bundle.hit_sbt.is_valid()) {
-		RD::get_singleton()->free_rid(r_bundle.hit_sbt);
-	}
-	if (r_bundle.pipeline.is_valid()) {
-		RD::get_singleton()->free_rid(r_bundle.pipeline);
-	}
-	r_bundle.pipeline = pipeline;
-	r_bundle.hit_sbt = hit_sbt;
+	RD::get_singleton()->set_resource_name(r_bundle.pipeline, String("RT Metal Material Compute [flags=") + itos(p_rt_flags) + ", generation=" + itos(material_generation) + "]");
 	r_bundle.live_hg_count = slot_count;
 	r_bundle.live_ready_mask.resize(slot_count);
 	for (uint32_t i = 0; i < slot_count; i++) {
@@ -1410,7 +1457,7 @@ SceneShaderRaytracing::ComputeBuildTask *SceneShaderRaytracing::_make_compute_bu
 		return nullptr;
 	}
 
-	const int compute_variant = (p_rt_flags & RT_FLAG_GUIDE_PASS) != 0 ? 1 : 0;
+	const int compute_variant = compute_mode(p_rt_flags);
 	Vector<String> sources = compute_shader.version_build_variant_stage_sources(compute_shader_version, compute_variant);
 	if (sources.size() <= RD::SHADER_STAGE_COMPUTE || sources[RD::SHADER_STAGE_COMPUTE].is_empty()) {
 		WARN_PRINT(vformat("RT: compute template unavailable for variant 0x%x; material dispatch stays generic.", p_rt_flags));
@@ -1426,13 +1473,6 @@ SceneShaderRaytracing::ComputeBuildTask *SceneShaderRaytracing::_make_compute_bu
 	task->source_template = sources[RD::SHADER_STAGE_COMPUTE];
 	task->slots = snapshots;
 	task->base_active = base_active;
-	{
-		RD::PipelineSpecializationConstant sc;
-		sc.constant_id = 0;
-		sc.type = RD::PIPELINE_SPECIALIZATION_CONSTANT_TYPE_INT;
-		sc.int_value = (int)p_rt_flags;
-		task->spec_constants.push_back(sc);
-	}
 
 	// Full-aggregate cache probe: a hit (e.g. the same slot set already built
 	// for another rt_flags bundle) skips every compile in the worker.
@@ -1574,33 +1614,18 @@ void SceneShaderRaytracing::_run_compute_build_worker(ComputeBuildTask *p_task) 
 		p_task->final_key = _compute_aggregate_key(p_task->compute_variant, *p_task, final_active);
 	}
 
-	// One raygen record (the compute kernel) plus empty hit groups so TLAS/SBT
-	// identity remains stable across both routes.
-	const RD::HitGroup empty_hit_group;
-	LocalVector<RD::HitGroup> hit_groups;
-	hit_groups.resize(p_task->slot_count + 1);
-	for (uint32_t i = 0; i < hit_groups.size(); i++) {
-		hit_groups[i] = empty_hit_group;
-	}
-	RD::PipelineShader compute_raygen = { final_shader, p_task->spec_constants };
-	RID pipeline = RD::get_singleton()->raytracing_pipeline_create(
-			{ &compute_raygen, 1 }, {}, { hit_groups.ptr(), (uint64_t)hit_groups.size() }, 1);
-	if (!pipeline.is_valid()) {
+	if (!p_task->pipelines.build(final_shader, p_task->rt_flags, p_task->slot_count)) {
 		p_task->failed = true;
 		p_task->error = "raytracing_pipeline_create returned null for the aggregate material variant";
 		finish();
 		return;
 	}
-	p_task->new_pipeline = pipeline;
 	p_task->final_active = final_active;
 	finish();
 }
 
 void SceneShaderRaytracing::_drop_compute_build_outputs(ComputeBuildTask *p_task) {
-	if (p_task->new_pipeline.is_valid()) {
-		RD::get_singleton()->free_rid(p_task->new_pipeline);
-		p_task->new_pipeline = RID();
-	}
+	p_task->pipelines.clear();
 	if (p_task->cached_shader.is_valid()) {
 		_compute_cache_release(p_task->cached_key);
 		p_task->cached_shader = RID();
@@ -1655,27 +1680,11 @@ void SceneShaderRaytracing::_finalize_compute_build(ComputeBuildTask *p_task) {
 		return;
 	}
 
-	// SBT identity mirrors the bootstrap: [0..n-1] slots, [n] sentinel.
 	const uint32_t n = p_task->slot_count;
-	static constexpr uint32_t HIT_SBT_CAPACITY = 4096;
-	uint32_t sbt_size = MAX(HIT_SBT_CAPACITY, n + 1);
-	RID hit_sbt = RD::get_singleton()->hit_sbt_create(p_task->new_pipeline, sbt_size);
-	if (!hit_sbt.is_valid()) {
+	if (!p_task->pipelines.install(bundle, n)) {
 		_drop_compute_build_outputs(p_task);
 		return;
 	}
-	RD::HitShaderBindingTableRange range = RD::get_singleton()->hit_sbt_range_alloc(hit_sbt, sbt_size);
-	if (!range) {
-		RD::get_singleton()->free_rid(hit_sbt);
-		_drop_compute_build_outputs(p_task);
-		return;
-	}
-	LocalVector<uint32_t> indices;
-	indices.resize(sbt_size);
-	for (uint32_t i = 0; i < sbt_size; i++) {
-		indices[i] = i < n ? i : n;
-	}
-	RD::get_singleton()->hit_sbt_range_update(hit_sbt, range, 0, indices);
 
 	// Acquire the bisection result's final key before releasing the bundle's
 	// current cache reference. This also handles a (defensive) same-key result
@@ -1687,12 +1696,6 @@ void SceneShaderRaytracing::_finalize_compute_build(ComputeBuildTask *p_task) {
 
 	// Atomic swap; RID frees are deferred-safe for in-flight frames.
 	const uint32_t previous_material_generation = bundle.material_generation;
-	if (bundle.hit_sbt.is_valid()) {
-		RD::get_singleton()->free_rid(bundle.hit_sbt);
-	}
-	if (bundle.pipeline.is_valid()) {
-		RD::get_singleton()->free_rid(bundle.pipeline);
-	}
 	if (bundle.base_shader_cache_key != 0) {
 		_compute_cache_release(bundle.base_shader_cache_key);
 		bundle.base_shader_cache_key = 0;
@@ -1728,9 +1731,6 @@ void SceneShaderRaytracing::_finalize_compute_build(ComputeBuildTask *p_task) {
 		p_task->new_shader = RID();
 	}
 	bundle.owns_base_shader = false; // The aggregate cache owns generated kernels.
-	bundle.pipeline = p_task->new_pipeline;
-	p_task->new_pipeline = RID();
-	bundle.hit_sbt = hit_sbt;
 	RD::get_singleton()->set_resource_name(bundle.pipeline, String("RT Metal Material Compute [flags=") + itos(p_task->rt_flags) + ", generation=" + itos(p_task->generation) + "]");
 
 	const uint32_t current_slot_count = (uint32_t)hit_group_slots.size();
@@ -2459,6 +2459,12 @@ void SceneShaderRaytracing::init(const String p_defines) {
 			}
 		}
 #endif
+		wavefront_enabled = RD::get_singleton()->get_device_api_name() == "Metal" &&
+				OS::get_singleton()->get_environment("GODOT_MTL_RT_WAVEFRONT") == "1";
+		if (wavefront_enabled) {
+			compute_modes.push_back("\n#define WAVEFRONT_MODE\n");
+			compute_modes.push_back("\n#define DENOISER_GUIDES_ENABLED\n#define GUIDE_PASS_MODE\n#define WAVEFRONT_MODE\n");
+		}
 		compute_shader.initialize(compute_modes, compute_defines);
 	} else {
 		// Raygen: one mode per bitmask of RAYGEN_SHADER_OPTIONS.

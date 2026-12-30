@@ -141,6 +141,39 @@ TEST_CASE("[MetalRT] SCENE_GEOMETRY partitions native opaque and query traversal
 	CHECK((RT_INSTANCE_MASK_OPAQUE_TRIANGLE | RT_INSTANCE_MASK_QUERY) == RT_INSTANCE_MASK_ALL);
 }
 
+TEST_CASE("[MetalRT] Wavefront scratch covers a partial strip within the viewport budget") {
+	using State = RendererSceneRenderImplementation::RTViewportState;
+	CHECK(State::wavefront_rows(Size2i(0, 720)) == 0);
+	CHECK(State::wavefront_rows(Size2i(100, -1)) == 0);
+	CHECK(State::wavefront_rows(Size2i(1280, 720)) == 720);
+	CHECK(State::wavefront_rows(Size2i(1920, 1080)) == 544);
+	CHECK(State::wavefront_rows(Size2i(1920, 543)) == 543);
+	for (int width : { 1441, 1920, 3840, 7680 }) {
+		const int rows = State::wavefront_rows(Size2i(width, 2161));
+		REQUIRE(rows > 0);
+		CHECK(rows % 8 == 0);
+		CHECK(rows * width * State::WAVEFRONT_STRIDE <= State::WAVEFRONT_BUDGET);
+	}
+}
+
+TEST_CASE("[MetalRT] Wavefront queries keep guides, procedural hits and multisampling separate") {
+	const uint32_t one = 1u << SceneShader::RT_SAMPLE_COUNT_SHIFT;
+	const uint32_t split = SceneShader::RT_FLAG_WAVEFRONT;
+	const uint32_t shade = SceneShader::RT_FLAG_SHADE_PASS;
+	CHECK(SceneShader::can_split_queries(one | SceneShader::RT_FLAG_MIXED_ALPHA, false));
+	CHECK_FALSE(SceneShader::can_split_queries(one, true));
+	CHECK_FALSE(SceneShader::can_split_queries(one * 2, false));
+	CHECK_FALSE(SceneShader::can_split_queries(0, false));
+	CHECK(SceneShader::compute_mode(one) == 0);
+	CHECK(SceneShader::compute_mode(one | split) == 2);
+	CHECK(SceneShader::compute_mode(one | split | shade) == 2);
+	CHECK(SceneShader::compute_mode(one | split | SceneShader::RT_FLAG_GUIDE_PASS) == 3);
+	CHECK(SceneShader::needs_shade_pipeline(one | split));
+	CHECK_FALSE(SceneShader::needs_shade_pipeline(one | split | SceneShader::RT_FLAG_GUIDE_PASS));
+	CHECK_FALSE(SceneShader::needs_shade_pipeline(one));
+	CHECK(SceneShader::make_compute_material_variant_key(one | split, 1) == SceneShader::make_compute_material_variant_key(one | split | shade, 1));
+}
+
 TEST_CASE("[MetalRT] MATERIAL material ABI carries dispatch, alpha, identity, and custom uniforms") {
 	using namespace RendererSceneRenderImplementation;
 	CHECK(sizeof(RT_MaterialData) == 112);

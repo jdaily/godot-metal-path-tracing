@@ -94,9 +94,9 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--parity-lane",
-        choices=("full", "shadow"),
+        choices=("full", "shadow", "wavefront"),
         default="full",
-        help="Compare both native traversals or just shadow traversal against forced queries.",
+        help="Compare native traversal, native shadows or split query dispatches against single-pass queries.",
     )
     parser.add_argument("--arch", choices=("arm64", "x86_64"), default="arm64")
     parser.add_argument(
@@ -583,10 +583,13 @@ def make_commands(
         ])
 
     if "intersector-parity" in stages:
+        wavefront = args.parity_lane == "wavefront"
         shadows_only = args.parity_lane == "shadow"
-        native_lane = "shadow" if shadows_only else "1"
+        native_lane = "wavefront" if wavefront else ("shadow" if shadows_only else "1")
         native_class = "opaque_shadows" if shadows_only else "opaque_triangles"
         parity_environment = {
+            "GODOT_MTL_RT_WAVEFRONT": "0",
+            "GODOT_MRT_WAVEFRONT_COMPARE": "1" if wavefront else "0",
             **METAL_VALIDATION_ENVIRONMENT,
             "GODOT_MRT_EDITOR_CAPTURE": "1",
             "GODOT_MRT_FIXED_SAMPLE": "1",
@@ -641,11 +644,12 @@ def make_commands(
                     **parity_environment,
                     "GODOT_MRT_FIXTURE": "e1_geometry",
                     "GODOT_MRT_CAPTURE_LABEL": "cold",
-                    "GODOT_MTL_RT_INTERSECTOR": native_lane,
+                    "GODOT_MTL_RT_INTERSECTOR": "0" if wavefront else native_lane,
+                    "GODOT_MTL_RT_WAVEFRONT": "1" if wavefront else "0",
                 },
                 required_log_patterns=(
                     *geometry_markers,
-                    f"{native_class} native lane injected",
+                    "METAL_RT_WAVEFRONT=active" if wavefront else f"{native_class} native lane injected",
                 ),
                 forbidden_log_patterns=METAL_VALIDATION_FORBIDDEN_PATTERNS,
             ),
@@ -665,7 +669,7 @@ def make_commands(
                     "intersector fast path disabled by GODOT_MTL_RT_INTERSECTOR=0",
                     "opaque_triangles native lane eligible (probe only)",
                 ),
-                forbidden_log_patterns=METAL_VALIDATION_FORBIDDEN_PATTERNS,
+                forbidden_log_patterns=(*METAL_VALIDATION_FORBIDDEN_PATTERNS, "METAL_RT_WAVEFRONT=active"),
             ),
             command_record(
                 "intersector-parity-geometry-verify",
@@ -683,11 +687,12 @@ def make_commands(
                     **parity_environment,
                     "GODOT_MRT_FIXTURE": "e2_materials",
                     "GODOT_MRT_CAPTURE_LABEL": "cold",
-                    "GODOT_MTL_RT_INTERSECTOR": native_lane,
+                    "GODOT_MTL_RT_INTERSECTOR": "0" if wavefront else native_lane,
+                    "GODOT_MTL_RT_WAVEFRONT": "1" if wavefront else "0",
                 },
                 required_log_patterns=(
                     *material_markers,
-                    f"{native_class} native lane injected",
+                    "METAL_RT_WAVEFRONT=active" if wavefront else f"{native_class} native lane injected",
                 ),
                 forbidden_log_patterns=METAL_VALIDATION_FORBIDDEN_PATTERNS,
             ),
@@ -707,7 +712,7 @@ def make_commands(
                     "intersector fast path disabled by GODOT_MTL_RT_INTERSECTOR=0",
                     "opaque_triangles native lane eligible (probe only)",
                 ),
-                forbidden_log_patterns=METAL_VALIDATION_FORBIDDEN_PATTERNS,
+                forbidden_log_patterns=(*METAL_VALIDATION_FORBIDDEN_PATTERNS, "METAL_RT_WAVEFRONT=active"),
             ),
             command_record(
                 "intersector-parity-material-verify",
@@ -884,8 +889,16 @@ def run_command(command: dict[str, Any], index: int, artifact_dir: Path, dry_run
             # can otherwise leave one lane on its fallback at the reload frame.
             # Scope this to the disposable parity project. Ordinary editor
             # tests still exercise the default asynchronous swap.
-            (project / "override.cfg").write_text(
-                "[rendering]\npathtracing/async_shader_compilation=false\n", encoding="utf-8"
+            # Editor startup can ignore override.cfg. Pin the setting in
+            # the disposable project itself before loading any materials.
+            settings = project / "project.godot"
+            config = settings.read_text(encoding="utf-8")
+            section = "[rendering]\n"
+            if config.count(section) != 1 or "pathtracing/async_shader_compilation=" in config:
+                raise RuntimeError("Unexpected rendering settings in parity fixture")
+            settings.write_text(
+                config.replace(section, section + "pathtracing/async_shader_compilation=false\n"),
+                encoding="utf-8",
             )
             invocation[invocation.index("--path") + 1] = str(project)
         # Tests that produce image evidence (for example the PATH_TRACER controlled

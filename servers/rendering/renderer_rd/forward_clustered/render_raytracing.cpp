@@ -115,6 +115,22 @@ RTViewportState *RenderRaytracing::_get_viewport_state(const RenderDataRD *p_ren
 	return (it != viewport_states.end()) ? it->value : nullptr;
 }
 
+bool RTViewportState::prepare_wavefront_paths(Size2i p_size) {
+	// wavefront_rows bounds the product to WAVEFRONT_BUDGET.
+	const uint32_t bytes = WAVEFRONT_STRIDE * p_size.x * wavefront_rows(p_size);
+	if (bytes == 0) {
+		return false;
+	}
+	if (bytes > wavefront_capacity) {
+		if (wavefront_paths.is_valid()) {
+			RD::get_singleton()->free_rid(wavefront_paths);
+		}
+		wavefront_paths = RD::get_singleton()->storage_buffer_create(bytes);
+		wavefront_capacity = wavefront_paths.is_valid() ? bytes : 0;
+	}
+	return wavefront_paths.is_valid();
+}
+
 void RTViewportState::release_uniform_sets() {
 	// Linear pools reclaim driver allocations, but the owning RID still
 	// belongs to the viewport. Dependencies may already have freed it.
@@ -156,6 +172,9 @@ void RenderRaytracing::_free_viewport_state_internal(RTViewportState *p_state) {
 		RD::get_singleton()->free_rid(p_state->params_buffer);
 	}
 	p_state->release_uniform_sets();
+	if (p_state->wavefront_paths.is_valid()) {
+		RD::get_singleton()->free_rid(p_state->wavefront_paths);
+	}
 	memdelete(p_state);
 }
 
@@ -3679,6 +3698,14 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		u.binding = 28;
 		u.uniform_type = RD::UNIFORM_TYPE_IMAGE;
 		u.append_id(rb->get_velocity_buffer(false));
+		uniforms.push_back(u);
+	}
+
+	if (p_rt_flags & SceneShaderRaytracing::RT_FLAG_WAVEFRONT) {
+		RD::Uniform u;
+		u.binding = 34;
+		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+		u.append_id(p_state->wavefront_paths);
 		uniforms.push_back(u);
 	}
 

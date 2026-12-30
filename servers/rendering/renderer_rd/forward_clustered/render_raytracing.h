@@ -474,6 +474,22 @@ struct RTViewportState {
 	// pass; rebuilt by update_uniform_set whenever guides are enabled.
 	RID guide_uniform_set;
 
+	// Five std430 vectors per pixel, allocated only for split ray queries.
+	RID wavefront_paths;
+	uint32_t wavefront_capacity = 0;
+	// Five std430 vectors in WavefrontPath. A whole strip must fit even
+	// when rounding the dispatch up to a complete 8x8 workgroup.
+	static constexpr uint32_t WAVEFRONT_STRIDE = 80;
+	static constexpr uint32_t WAVEFRONT_BUDGET = 80 * 1024 * 1024;
+	static int wavefront_rows(Size2i p_size) {
+		if (p_size.width <= 0 || p_size.height <= 0) {
+			return 0;
+		}
+		const int rows = (WAVEFRONT_BUDGET / WAVEFRONT_STRIDE) / p_size.width;
+		return rows >= p_size.height ? p_size.height : (rows & ~7);
+	}
+	bool prepare_wavefront_paths(Size2i p_size);
+
 	void release_uniform_sets();
 
 	uint32_t frame_counter = 0;
