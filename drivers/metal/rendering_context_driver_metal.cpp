@@ -65,6 +65,12 @@ RenderingContextDriverMetal::~RenderingContextDriverMetal() {
 }
 
 Error RenderingContextDriverMetal::initialize() {
+#ifdef DEBUG_ENABLED
+	// Pass attribution needs graph labels even outside an Xcode capture.
+	if (OS::get_singleton()->get_environment("GODOT_MTL_PASS_COUNTERS") == "1") {
+		capture_available = true;
+	}
+#endif
 	if (OS::get_singleton()->get_environment("MTL_CAPTURE_ENABLED") == "1" || OS::get_singleton()->get_environment("MTLCAPTURE_DESTINATION_DEVELOPER_TOOLS_ENABLE") == "1") {
 		capture_available = true;
 	}

@@ -175,7 +175,7 @@ void MDCommandBuffer::begin_label(const char *p_label_name, const Color &p_color
 	}
 	label_stack.push_back({ type, false });
 #ifdef DEBUG_ENABLED
-	if (profile_passes_enabled()) {
+	if (profile_active) {
 		profile_labels.push_back(String::utf8(p_label_name));
 	}
 #endif
@@ -246,6 +246,11 @@ void MDCommandBuffer::_pop_active_encoder_labels() {
 void MDCommandBuffer::_begin() {
 	DEV_ASSERT(!commandBuffer && !state_begin);
 	state_begin = true;
+#ifdef DEBUG_ENABLED
+	// Arm at startup, sample only the requested command buffers. Long scene
+	// loads can exhaust the device counter pool before the first camera.
+	profile_active = profile_passes_enabled() && OS::get_singleton()->get_environment("GODOT_MTL_PASS_ACTIVE") == "1";
+#endif
 	binding_cache.clear();
 	_scratch.reset();
 	inline_render.reset();
@@ -1390,7 +1395,7 @@ void MDCommandBuffer::render_next_subpass() {
 	}
 
 #ifdef DEBUG_ENABLED
-	if (profile_passes_enabled()) {
+	if (profile_active) {
 		_profile_render_pass(desc.get());
 	}
 #endif
@@ -1622,7 +1627,10 @@ void MDCommandBuffer::ComputeState::end_encoding() {
 
 #ifdef DEBUG_ENABLED
 bool MDCommandBuffer::_reserve_samples(uint32_t p_count) {
-	constexpr uint32_t capacity = 1024;
+	constexpr uint32_t capacity = 512;
+	if (profile_unavailable) {
+		return false;
+	}
 	if (profile_next + p_count > capacity) {
 		WARN_PRINT_ONCE("Metal profiling sample capacity exceeded.");
 		return false;
@@ -1630,10 +1638,12 @@ bool MDCommandBuffer::_reserve_samples(uint32_t p_count) {
 	if (!profile_samples) {
 		MTL::Device *device = command_buffer()->device();
 		if (!device->supportsCounterSampling(MTL::CounterSamplingPointAtStageBoundary)) {
+			profile_unavailable = true;
 			return false;
 		}
 		QueryPool *pool = QueryPool::create(device, capacity);
 		if (!pool) {
+			profile_unavailable = true;
 			return false;
 		}
 		profile_samples = NS::RetainPtr(pool->get_sample_buffer());
@@ -1686,10 +1696,10 @@ void MDCommandBuffer::_finish_pass_profile() {
 MTL::ComputeCommandEncoder *MDCommandBuffer::_profile_compute_encoder() {
 	static const bool trace = OS::get_singleton()->get_environment("GODOT_MTL_RT_COUNTERS") == "1";
 	profile_pending = false;
-	if ((!trace && !profile_passes_enabled()) || !_reserve_samples(2)) {
+	if ((!trace && !profile_active) || !_reserve_samples(2)) {
 		return nullptr;
 	}
-	if (profile_passes_enabled()) {
+	if (profile_active) {
 		profile_passes.push_back({ profile_next, false, profile_labels.is_empty() ? String() : profile_labels[profile_labels.size() - 1] });
 	}
 	NS::SharedPtr<MTL::ComputePassDescriptor> desc = NS::TransferPtr(MTL::ComputePassDescriptor::alloc()->init());
