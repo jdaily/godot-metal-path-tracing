@@ -279,3 +279,13 @@ the cursor and records the label only after Metal returns an encoder.
 The ordinary fallback writes no timestamps. Leave a missing interval
 unmeasured and check coverage before comparing pass totals. Vertex,
 fragment and compute stages can overlap.
+
+### Traversal comparison fixtures
+
+Run `python3 -m unittest discover -s tests/metal_rt` from the repository
+root before a device comparison. Synthetic captures must follow the same
+manifest and shader reload contract as the editor. Both images use four
+samples per pixel for the default comparison, or one for the wavefront
+comparison. The mutated beauty view must contain the cyan reload even
+when the two paths produce identical pixels. These checks keep fixture
+errors separate from numerical differences in rendering.
