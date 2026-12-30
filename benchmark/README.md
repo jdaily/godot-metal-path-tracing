@@ -245,3 +245,27 @@ The MetalRT pipeline tests exercise the shape selection with synthetic
 device and pipeline limits, including the exact upper bound, malformed
 input and oversized values. This check makes experimental runs safer.
 It does not change the default launch shape or establish a speedup.
+
+### Metal 3 submission order
+
+Keep frame submission in one place. Both synchronization modes commit
+earlier buffers in queue order, attach the fence and presentation to the
+last buffer, then submit it. Only explicit barriers use semaphore events.
+Native hazard tracking uses a placeholder semaphore ID. Never dereference
+it as an event.
+
+To exercise both paths on a Mac, set BINARY to an absolute editor path and
+use distinct artifact directories for each run.
+
+```sh
+for mode in none barriers; do
+    GODOT_MTL_SYNC_MODE="$mode" GODOT_MTL_RT_SEGMENTS=force \
+        python3 tests/metal_rt/run_mac_rt_tests.py --stage intersector-parity \
+        --parity-lane wavefront --binary "$BINARY" --artifact-dir "/tmp/metal-$mode"
+done
+```
+
+On M2 Pro both modes passed the six geometry and four material captures.
+The debug editor reported `METAL_RT_SEGMENTS=active` only with `none`
+(native hazard tracking), as expected. The fixtures compare image data.
+Check actual presentation and long frame waits separately in a busy scene.

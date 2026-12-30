@@ -220,13 +220,16 @@ void RenderingDeviceDriverMetal::_commit(MDCommandBuffer *p_cmd_buffer) {
 	p_cmd_buffer->commit();
 }
 
-Error RenderingDeviceDriverMetal::_execute_and_present_barriers(CommandQueueID p_cmd_queue, VectorView<SemaphoreID> p_wait_sem, VectorView<CommandBufferID> p_cmd_buffers, VectorView<SemaphoreID> p_cmd_sem, FenceID p_cmd_fence, VectorView<SwapChainID> p_swap_chains) {
-	uint32_t size = p_cmd_buffers.size();
+void RenderingDeviceDriverMetal::_submit(VectorView<SemaphoreID> p_wait_sem, VectorView<CommandBufferID> p_cmd_buffers, VectorView<SemaphoreID> p_cmd_sem, FenceID p_cmd_fence, VectorView<SwapChainID> p_swap_chains) {
+	const uint32_t size = p_cmd_buffers.size();
 	if (size == 0) {
-		return OK;
+		return;
 	}
 
-	if (p_wait_sem.size() > 0) {
+	// Only the explicit barrier path owns semaphore events. Both modes
+	// must attach the fence and present on the same final command buffer.
+	const bool use_events = sync_mode != HazardTracking;
+	if (use_events && p_wait_sem.size() > 0) {
 		MTL::CommandBuffer *cb = device_queue->commandBuffer();
 #ifdef DEV_ENABLED
 		cb->setLabel(MTLSTR("Wait Command Buffer"));
@@ -242,7 +245,7 @@ Error RenderingDeviceDriverMetal::_execute_and_present_barriers(CommandQueueID p
 		_commit((MDCommandBuffer *)(p_cmd_buffers[i].id));
 	}
 
-	// The last command buffer will signal the fence and semaphores.
+	// Attach the frame fence before submitting the final buffer and its trace segments.
 	MDCommandBuffer *cmd_buffer = (MDCommandBuffer *)(p_cmd_buffers[size - 1].id);
 	Fence *fence = (Fence *)(p_cmd_fence.id);
 	if (fence != nullptr) {
@@ -258,7 +261,7 @@ Error RenderingDeviceDriverMetal::_execute_and_present_barriers(CommandQueueID p
 
 	_commit(cmd_buffer);
 
-	if (p_cmd_sem.size() > 0) {
+	if (use_events && p_cmd_sem.size() > 0) {
 		MTL::CommandBuffer *cb = device_queue->commandBuffer();
 		for (uint32_t i = 0; i < p_cmd_sem.size(); i++) {
 			Semaphore *sem = (Semaphore *)p_cmd_sem[i].id;
@@ -267,48 +270,11 @@ Error RenderingDeviceDriverMetal::_execute_and_present_barriers(CommandQueueID p
 		}
 		cb->commit();
 	}
-
-	return OK;
-}
-
-Error RenderingDeviceDriverMetal::_execute_and_present(CommandQueueID p_cmd_queue, VectorView<SemaphoreID> p_wait_sem, VectorView<CommandBufferID> p_cmd_buffers, VectorView<SemaphoreID> p_cmd_sem, FenceID p_cmd_fence, VectorView<SwapChainID> p_swap_chains) {
-	uint32_t size = p_cmd_buffers.size();
-	if (size == 0) {
-		return OK;
-	}
-
-	for (uint32_t i = 0; i < size - 1; i++) {
-		_commit((MDCommandBuffer *)(p_cmd_buffers[i].id));
-	}
-
-	// The last command buffer will signal the fence and semaphores.
-	MDCommandBuffer *cmd_buffer = (MDCommandBuffer *)(p_cmd_buffers[size - 1].id);
-	Fence *fence = (Fence *)(p_cmd_fence.id);
-	if (fence != nullptr) {
-		cmd_buffer->end();
-		fence->signal(cmd_buffer);
-	}
-
-	for (uint32_t i = 0; i < p_swap_chains.size(); i++) {
-		SwapChain *swap_chain = (SwapChain *)(p_swap_chains[i].id);
-		RenderingContextDriverMetal::Surface *metal_surface = (RenderingContextDriverMetal::Surface *)(swap_chain->surface);
-		metal_surface->present(cmd_buffer);
-	}
-
-	_commit(cmd_buffer);
-
-	return OK;
 }
 
 Error RenderingDeviceDriverMetal::command_queue_execute_and_present(CommandQueueID p_cmd_queue, VectorView<SemaphoreID> p_wait_sem, VectorView<CommandBufferID> p_cmd_buffers, VectorView<SemaphoreID> p_cmd_sem, FenceID p_cmd_fence, VectorView<SwapChainID> p_swap_chains) {
 	_bda_commit_residency();
-	Error res;
-	if (sync_mode != HazardTracking) {
-		res = _execute_and_present_barriers(p_cmd_queue, p_wait_sem, p_cmd_buffers, p_cmd_sem, p_cmd_fence, p_swap_chains);
-	} else {
-		res = _execute_and_present(p_cmd_queue, p_wait_sem, p_cmd_buffers, p_cmd_sem, p_cmd_fence, p_swap_chains);
-	}
-	ERR_FAIL_COND_V(res != OK, res);
+	_submit(p_wait_sem, p_cmd_buffers, p_cmd_sem, p_cmd_fence, p_swap_chains);
 
 	if (p_swap_chains.size() > 0) {
 		// Used as a signal that we're presenting, so this is the end of a frame.
