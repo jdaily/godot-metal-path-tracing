@@ -351,6 +351,11 @@ private:
 
 	MTL::CommandQueue *queue = nullptr;
 	NS::SharedPtr<MTL::CommandBuffer> commandBuffer;
+	// Recorded segments are submitted together, in order, by the driver.
+	LocalVector<NS::SharedPtr<MTL::CommandBuffer>> trace_segments;
+	LocalVector<NS::SharedPtr<NS::String>> command_labels;
+	uint64_t trace_invocations = 0;
+	void _segment_trace_work();
 	bool state_begin = false;
 
 	MTL::CommandBuffer *command_buffer();
@@ -600,6 +605,7 @@ public:
 		return command_buffer();
 	}
 
+	const LocalVector<NS::SharedPtr<MTL::CommandBuffer>> &get_trace_segments() const { return trace_segments; }
 	void _begin() override;
 	void _commit() override;
 	void _end() override;

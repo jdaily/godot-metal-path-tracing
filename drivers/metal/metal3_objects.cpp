@@ -158,6 +158,7 @@ void MDCommandBuffer::begin_label(const char *p_label_name, const Color &p_color
 	NS::SharedPtr<NS::String> s = NS::TransferPtr(NS::String::alloc()->init(p_label_name, NS::UTF8StringEncoding));
 	switch (type) {
 		case MDCommandBufferStateType::None:
+			command_labels.push_back(s);
 			command_buffer()->pushDebugGroup(s.get());
 			break;
 		case MDCommandBufferStateType::Render:
@@ -197,6 +198,7 @@ void MDCommandBuffer::end_label() {
 	}
 	switch (entry.type) {
 		case MDCommandBufferStateType::None:
+			command_labels.remove_at(command_labels.size() - 1);
 			command_buffer()->popDebugGroup();
 			break;
 		case MDCommandBufferStateType::Render:
@@ -289,6 +291,8 @@ void MDCommandBuffer::_commit() {
 	profile_next = 0;
 #endif
 	commandBuffer.reset();
+	trace_invocations = 0;
+	trace_segments.clear();
 	state_begin = false;
 }
 
@@ -1738,6 +1742,43 @@ void MDCommandBuffer::_profile_trace_encoder(uint32_t p_width, uint32_t p_height
 }
 #endif
 
+void MDCommandBuffer::_segment_trace_work() {
+	// Native resource tracking orders dependent encoders on this queue.
+	// Keep explicit level fences and cross-queue events on their existing path.
+	// Limit outstanding buffers so recording cannot exhaust the queue pool.
+	if (sync_mode != RDM::SyncMode::HazardTracking || trace_segments.size() >= 16) {
+		return;
+	}
+	static const bool enabled = OS::get_singleton()->get_environment("GODOT_MTL_RT_WAVEFRONT") == "1" &&
+			OS::get_singleton()->get_environment("GODOT_MTL_RT_SEGMENTS") != "0";
+	if (!enabled) {
+		return;
+	}
+
+	DEV_ASSERT(type == MDCommandBufferStateType::None);
+	for (uint32_t i = 0; i < command_labels.size(); i++) {
+		commandBuffer->popDebugGroup();
+	}
+#ifdef DEBUG_ENABLED
+	if (!profile_passes.is_empty()) {
+		_finish_pass_profile();
+	}
+	profile_samples.reset();
+	profile_next = 0;
+	static const bool reported = []() {
+		print_line("METAL_RT_SEGMENTS=active");
+		return true;
+	}();
+	(void)reported;
+#endif
+	trace_segments.push_back(commandBuffer);
+	commandBuffer.reset();
+	trace_invocations = 0;
+	for (const auto &label : command_labels) {
+		command_buffer()->pushDebugGroup(label.get());
+	}
+}
+
 void MDCommandBuffer::compute_begin_pass() {
 	ERR_FAIL_COND_MSG(type == MDCommandBufferStateType::Render, "Compute pass cannot begin while a render pass is active.");
 
@@ -1747,6 +1788,17 @@ void MDCommandBuffer::compute_begin_pass() {
 		_end_blit();
 	}
 
+	// Split only between completed lists, never inside an encoder. The
+	// thresholds are work estimates, independent of the output resolution.
+#ifdef DEBUG_ENABLED
+	// Exercise the same boundaries on the 64 x 64 validation fixtures.
+	static const uint64_t trace_budget = OS::get_singleton()->get_environment("GODOT_MTL_RT_SEGMENTS") == "force" ? 1 : 1000000;
+#else
+	constexpr uint64_t trace_budget = 1000000;
+#endif
+	if (trace_invocations >= trace_budget && type == MDCommandBufferStateType::None) {
+		_segment_trace_work();
+	}
 	type = MDCommandBufferStateType::Compute;
 	if (!compute.encoder) {
 		MTL::ComputeCommandEncoder *encoder = nullptr;
@@ -1890,6 +1942,7 @@ void MDCommandBuffer::trace_rays(uint32_t p_width, uint32_t p_height, uint32_t p
 	ERR_FAIL_COND_MSG(!pipeline->uses_compute_lane, "The bound Metal raytracing pipeline carries no re-expressed compute kernel; only PATH_TRACER compute-lane pipelines can be dispatched.");
 	ERR_FAIL_COND_MSG(p_width == 0 || p_height == 0 || p_depth == 0, "The Metal trace-rays dimensions must be non-zero.");
 
+	trace_invocations += uint64_t(p_width) * p_height * p_depth;
 	_compute_set_dirty_state();
 
 	// GODOT_MTL_RT_TG=WxH overrides the reflected threadgroup shape for

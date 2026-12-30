@@ -54,12 +54,14 @@ RenderingDeviceDriverMetal::Fence::~Fence() {
 	dispatch_release(group);
 }
 
-void RenderingDeviceDriverMetal::Fence::signal(MTL::CommandBuffer *p_cb) {
-	if (p_cb) {
-		DEV_ASSERT(dispatch_group_wait(group, DISPATCH_TIME_NOW) == 0); // The previous signal must have completed.
+void RenderingDeviceDriverMetal::Fence::signal(MDCommandBuffer *p_commands) {
+	DEV_ASSERT(dispatch_group_wait(group, DISPATCH_TIME_NOW) == 0);
+	for (const auto &segment : p_commands->get_trace_segments()) {
 		dispatch_group_enter(group);
-		p_cb->addCompletedHandler(completed_handler);
+		segment->addCompletedHandler(completed_handler);
 	}
+	dispatch_group_enter(group);
+	p_commands->get_command_buffer()->addCompletedHandler(completed_handler);
 }
 
 Error RenderingDeviceDriverMetal::Fence::wait(uint32_t p_timeout_ms) {
@@ -181,6 +183,18 @@ RDD::CommandQueueID RenderingDeviceDriverMetal::command_queue_create(CommandQueu
 }
 
 void RenderingDeviceDriverMetal::_commit(MDCommandBuffer *p_cmd_buffer) {
+	// Submitting all strips at once can leave seconds of expensive ray
+	// queries queued ahead of the next frame. Bound the backlog while
+	// allowing overlapping work on adjacent command buffers.
+	const auto &segments = p_cmd_buffer->get_trace_segments();
+	for (uint32_t i = 0; i < segments.size(); i++) {
+		if (i >= 2) {
+			segments[i - 2]->waitUntilCompleted();
+		}
+		const auto &segment = segments[i];
+		segment->addCompletedHandler(error_handler);
+		segment->commit();
+	}
 	if (MTL::CommandBuffer *cb = p_cmd_buffer->get_command_buffer()) {
 		cb->addCompletedHandler(error_handler);
 	}
@@ -214,8 +228,7 @@ Error RenderingDeviceDriverMetal::_execute_and_present_barriers(CommandQueueID p
 	Fence *fence = (Fence *)(p_cmd_fence.id);
 	if (fence != nullptr) {
 		cmd_buffer->end();
-		MTL::CommandBuffer *cb = cmd_buffer->get_command_buffer();
-		fence->signal(cb);
+		fence->signal(cmd_buffer);
 	}
 
 	for (uint32_t i = 0; i < p_swap_chains.size(); i++) {
@@ -254,8 +267,7 @@ Error RenderingDeviceDriverMetal::_execute_and_present(CommandQueueID p_cmd_queu
 	Fence *fence = (Fence *)(p_cmd_fence.id);
 	if (fence != nullptr) {
 		cmd_buffer->end();
-		MTL::CommandBuffer *cb = cmd_buffer->get_command_buffer();
-		fence->signal(cb);
+		fence->signal(cmd_buffer);
 	}
 
 	for (uint32_t i = 0; i < p_swap_chains.size(); i++) {

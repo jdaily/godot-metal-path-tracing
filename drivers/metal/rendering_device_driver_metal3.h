@@ -49,7 +49,7 @@ class API_AVAILABLE(macos(11.0), ios(14.0), tvos(14.0)) RenderingDeviceDriverMet
 		MTL::CommandBufferHandler completed_handler = nullptr;
 		Fence();
 		~Fence();
-		void signal(MTL::CommandBuffer *p_cb);
+		void signal(MDCommandBuffer *p_commands);
 		Error wait(uint32_t p_timeout_ms);
 	};
 
