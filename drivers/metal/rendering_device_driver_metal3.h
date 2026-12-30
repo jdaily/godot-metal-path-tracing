@@ -46,6 +46,7 @@ class API_AVAILABLE(macos(11.0), ios(14.0), tvos(14.0)) RenderingDeviceDriverMet
 
 	struct Fence {
 		dispatch_group_t group = nullptr;
+		SafeNumeric<uint32_t> completed;
 		MTL::CommandBufferHandler completed_handler = nullptr;
 		Fence();
 		~Fence();

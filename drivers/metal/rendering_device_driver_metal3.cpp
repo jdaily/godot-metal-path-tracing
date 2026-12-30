@@ -45,6 +45,7 @@ namespace MTL3 {
 RenderingDeviceDriverMetal::Fence::Fence() :
 		group(dispatch_group_create()) {
 	completed_handler = Block_copy(^(MTL::CommandBuffer *) {
+		completed.increment();
 		dispatch_group_leave(group);
 	});
 }
@@ -65,8 +66,18 @@ void RenderingDeviceDriverMetal::Fence::signal(MDCommandBuffer *p_commands) {
 }
 
 Error RenderingDeviceDriverMetal::Fence::wait(uint32_t p_timeout_ms) {
-	// Returns at once when no signal is pending.
+	// A single frame may include several expensive ray segments. Report
+	// progress separately from a full interval with no completions.
+	uint32_t observed = completed.get();
 	while (dispatch_group_wait(group, dispatch_time(DISPATCH_TIME_NOW, int64_t(p_timeout_ms) * NSEC_PER_MSEC)) != 0) {
+		const uint32_t current = completed.get();
+		if (current != observed) {
+#ifdef DEBUG_ENABLED
+			print_line(vformat("Metal frame pending after %d ms, %d command buffers completed during poll.", p_timeout_ms, current - observed));
+#endif
+			observed = current;
+			continue;
+		}
 #ifdef DEBUG_ENABLED
 		ERR_PRINT("timeout waiting for fence");
 #else
@@ -183,17 +194,25 @@ RDD::CommandQueueID RenderingDeviceDriverMetal::command_queue_create(CommandQueu
 }
 
 void RenderingDeviceDriverMetal::_commit(MDCommandBuffer *p_cmd_buffer) {
-	// Submitting all strips at once can leave seconds of expensive ray
-	// queries queued ahead of the next frame. Bound the backlog while
-	// allowing overlapping work on adjacent command buffers.
+	// Reserve queue order before committing the trailing presentation
+	// buffer. Committing every strip immediately can overload the GPU,
+	// while waiting here can hold the drawable for the entire trace.
 	const auto &segments = p_cmd_buffer->get_trace_segments();
+	constexpr uint32_t window = 2;
 	for (uint32_t i = 0; i < segments.size(); i++) {
-		if (i >= 2) {
-			segments[i - 2]->waitUntilCompleted();
-		}
 		const auto &segment = segments[i];
 		segment->addCompletedHandler(error_handler);
-		segment->commit();
+		segment->enqueue();
+		if (i >= window) {
+			// Retain only the next buffer. Even a failed predecessor must
+			// drain the queue, otherwise the frame fence can never signal.
+			segments[i - window]->addCompletedHandler([next = segment](MTL::CommandBuffer *) {
+				next->commit();
+			});
+		}
+	}
+	for (uint32_t i = 0; i < MIN(window, segments.size()); i++) {
+		segments[i]->commit();
 	}
 	if (MTL::CommandBuffer *cb = p_cmd_buffer->get_command_buffer()) {
 		cb->addCompletedHandler(error_handler);
