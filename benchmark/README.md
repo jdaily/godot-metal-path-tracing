@@ -181,3 +181,21 @@ The isolated build of the two patches passed the six geometry and four
 material comparisons under Metal validation, including exact material IDs.
 Those checks compare traversal modes with the same lighting shader. Repeat
 the old versus new shader comparison separately on each target backend.
+
+### Check the lifetime of denoiser guide bindings
+
+Render a fixed camera with a lit box on the compute path. Use one sample,
+two bounces and Metal API validation. Hold MetalFX denoising for 18 draws,
+disable it for 18 and re-enable it for 18. Read back the viewport at each
+transition and check the TLAS contains the box. Also close the viewport
+while denoising is active. Run the Metal CPU tests separately.
+
+During development, count the valid guide uniform sets immediately before
+replacement and check that each released RID fails the device validity
+query. A 512 × 288 M2 Pro run observed 34 live guide sets at retirement,
+including the transition to disabled guides. The previous implementation
+discarded those handles. Linear driver allocation alone does not retire
+the owner's RID. Release the scene and guide sets together and tolerate
+resources invalidated earlier through dependency teardown. The isolated
+change passed 40 Metal CPU tests and the three validation readbacks.
+This test measures resource lifetime. It establishes no speedup.

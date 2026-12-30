@@ -115,6 +115,18 @@ RTViewportState *RenderRaytracing::_get_viewport_state(const RenderDataRD *p_ren
 	return (it != viewport_states.end()) ? it->value : nullptr;
 }
 
+void RTViewportState::release_uniform_sets() {
+	// Linear pools reclaim driver allocations, but the owning RID still
+	// belongs to the viewport. Dependencies may already have freed it.
+	for (RID set : { scene_uniform_set, guide_uniform_set }) {
+		if (set.is_valid() && RD::get_singleton()->uniform_set_is_valid(set)) {
+			RD::get_singleton()->free_rid(set);
+		}
+	}
+	scene_uniform_set = RID();
+	guide_uniform_set = RID();
+}
+
 void RenderRaytracing::_free_viewport_state_internal(RTViewportState *p_state) {
 	if (!p_state) {
 		return;
@@ -143,9 +155,7 @@ void RenderRaytracing::_free_viewport_state_internal(RTViewportState *p_state) {
 	if (p_state->params_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(p_state->params_buffer);
 	}
-	if (p_state->scene_uniform_set.is_valid() && RD::get_singleton()->uniform_set_is_valid(p_state->scene_uniform_set)) {
-		RD::get_singleton()->free_rid(p_state->scene_uniform_set);
-	}
+	p_state->release_uniform_sets();
 	memdelete(p_state);
 }
 
@@ -3674,22 +3684,11 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 
 	RID shader_rd = shader ? shader->get_pipeline_shader_rd(p_rt_flags) : RID();
 
+	// Disposal is deferred until the submitting frame completes. Also
+	// release the last guide set when denoising has been switched off.
+	p_state->release_uniform_sets();
 	RID result;
 	if (shader_rd.is_valid()) {
-		// Release the previous frame's scene uniform set now (before allocating
-		// this frame's). Disposal is deferred by RenderingDevice until the frame
-		// that used it has finished on the GPU, so this is safe and prevents the
-		// uniform_set_owner pool from leaking one RID per accumulated frame.
-		//
-		// The set references render-buffer resources, so RenderingDevice may have
-		// already auto-freed it via its dependency cascade (e.g. a texture/buffer
-		// it referenced was recreated). RID::is_valid() only checks for non-null,
-		// so we must query uniform_set_is_valid() to avoid a double free.
-		if (p_state->scene_uniform_set.is_valid() && RD::get_singleton()->uniform_set_is_valid(p_state->scene_uniform_set)) {
-			RD::get_singleton()->free_rid(p_state->scene_uniform_set);
-		}
-		p_state->scene_uniform_set = RID();
-
 		result = RD::get_singleton()->uniform_set_create(
 				uniforms,
 				shader_rd,
@@ -3708,7 +3707,6 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 	// bindings the path-trace variant no longer declares, so it needs a set
 	// created against its own shader layout. The uniforms list is a superset of
 	// both layouts; uniform_set_create drops entries a shader does not declare.
-	p_state->guide_uniform_set = RID();
 	if (shader && shader->uses_compute_scene_lane() && dlss_rr_enabled &&
 			(p_rt_flags & SceneShaderRaytracing::RT_FLAG_DENOISER_GUIDES_ENABLED) != 0) {
 		RID guide_shader_rd = shader->get_pipeline_shader_rd(p_rt_flags | SceneShaderRaytracing::RT_FLAG_GUIDE_PASS);

@@ -474,6 +474,8 @@ struct RTViewportState {
 	// pass; rebuilt by update_uniform_set whenever guides are enabled.
 	RID guide_uniform_set;
 
+	void release_uniform_sets();
+
 	uint32_t frame_counter = 0;
 };
 
