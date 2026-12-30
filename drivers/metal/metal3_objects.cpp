@@ -1703,17 +1703,22 @@ MTL::ComputeCommandEncoder *MDCommandBuffer::_profile_compute_encoder() {
 	if ((!trace && !profile_active) || !_reserve_samples(2)) {
 		return nullptr;
 	}
-	if (profile_active) {
-		profile_passes.push_back({ profile_next, false, profile_labels.is_empty() ? String() : profile_labels[profile_labels.size() - 1] });
-	}
 	NS::SharedPtr<MTL::ComputePassDescriptor> desc = NS::TransferPtr(MTL::ComputePassDescriptor::alloc()->init());
 	desc->setDispatchType(MTL::DispatchTypeConcurrent);
 	MTL::ComputePassSampleBufferAttachmentDescriptor *attachment = desc->sampleBufferAttachments()->object(0);
 	attachment->setSampleBuffer(profile_samples.get());
-	attachment->setStartOfEncoderSampleIndex(profile_next++);
-	attachment->setEndOfEncoderSampleIndex(profile_next++);
+	attachment->setStartOfEncoderSampleIndex(profile_next);
+	attachment->setEndOfEncoderSampleIndex(profile_next + 1);
 	MTL::ComputeCommandEncoder *encoder = command_buffer()->computeCommandEncoder(desc.get());
-	profile_pending = trace && encoder != nullptr;
+	if (!encoder) {
+		// The fallback encoder has no counters. Leave both slots available.
+		return nullptr;
+	}
+	if (profile_active) {
+		profile_passes.push_back({ profile_next, false, profile_labels.is_empty() ? String() : profile_labels[profile_labels.size() - 1] });
+	}
+	profile_next += 2;
+	profile_pending = trace;
 	return encoder;
 }
 

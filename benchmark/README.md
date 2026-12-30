@@ -269,3 +269,13 @@ On M2 Pro both modes passed the six geometry and four material captures.
 The debug editor reported `METAL_RT_SEGMENTS=active` only with `none`
 (native hazard tracking), as expected. The fixtures compare image data.
 Check actual presentation and long frame waits separately in a busy scene.
+
+### Compute timestamp validity
+
+In a debug build set `GODOT_MTL_PASS_COUNTERS=1` before launch and
+`GODOT_MTL_PASS_ACTIVE=1` during the measurement interval. The profiler
+assigns a start/end pair to each instrumented compute encoder. It advances
+the cursor and records the label only after Metal returns an encoder.
+The ordinary fallback writes no timestamps. Leave a missing interval
+unmeasured and check coverage before comparing pass totals. Vertex,
+fragment and compute stages can overlap.
