@@ -224,13 +224,16 @@ Error RenderingShaderContainerMetal::compile_metal_source(const char *p_source, 
 	return OK;
 }
 
-bool RenderingShaderContainerMetal::_use_rt_intersector() const {
+MetalRTShaderLowering::TraversalClassBits RenderingShaderContainerMetal::_rt_opaque_mode() const {
 	const String intersector_env = OS::get_singleton()->get_environment("GODOT_MTL_RT_INTERSECTOR");
+	if (intersector_env == "shadow") {
+		return MetalRTShaderLowering::TRAVERSAL_CLASS_OPAQUE_SHADOWS;
+	}
 	if (intersector_env == "1") {
-		return true;
+		return MetalRTShaderLowering::TRAVERSAL_CLASS_OPAQUE_TRIANGLES;
 	}
 	if (intersector_env == "0") {
-		return false;
+		return MetalRTShaderLowering::TRAVERSAL_CLASS_NONE;
 	}
 	// Apple9+ (M3 and newer) have hardware ray tracing, where the intersector lane
 	// is the win. On macOS a profile below Apple7 means an Intel/AMD (mac2) GPU
@@ -238,10 +241,13 @@ bool RenderingShaderContainerMetal::_use_rt_intersector() const {
 	// (Intel Iris Plus 640), so use it for those as well. Apple7/Apple8 (M1/M2)
 	// keep the query lane.
 	if (device_profile->gpu >= MetalDeviceProfile::GPU::Apple9) {
-		return true;
+		return MetalRTShaderLowering::TRAVERSAL_CLASS_OPAQUE_TRIANGLES;
 	}
-	return device_profile->platform == MetalDeviceProfile::Platform::macOS &&
-			device_profile->gpu < MetalDeviceProfile::GPU::Apple7;
+	if (device_profile->platform == MetalDeviceProfile::Platform::macOS &&
+			device_profile->gpu < MetalDeviceProfile::GPU::Apple7) {
+		return MetalRTShaderLowering::TRAVERSAL_CLASS_OPAQUE_TRIANGLES;
+	}
+	return MetalRTShaderLowering::TRAVERSAL_CLASS_NONE;
 }
 
 #pragma clang diagnostic push
@@ -876,10 +882,10 @@ bool RenderingShaderContainerMetal::_set_code_from_spirv(const ReflectShader &p_
 			// A/B runs, =0 forces the query path. When the lane is off the
 			// source is only probed so cache validation still knows this MSL
 			// was compiled for the query path.
-			const bool use_intersector = _use_rt_intersector();
+			const MetalRTShaderLowering::TraversalClassBits mode = _rt_opaque_mode();
 			MetalRTShaderLowering::TraversalLoweringResult lowering =
-					MetalRTShaderLowering::apply_traversal_lowering(source, /*p_apply=*/use_intersector);
-			stage_data.rt_traversal_applied_mask = use_intersector ? lowering.applied_class_mask : 0;
+					MetalRTShaderLowering::apply_traversal_lowering(source, mode);
+			stage_data.rt_traversal_applied_mask = lowering.applied_class_mask;
 			stage_data.rt_traversal_eligible_mask = lowering.eligible_class_mask;
 			if (lowering.kernel_status == MetalRTShaderLowering::IntersectorPatchStatus::APPLIED) {
 				for (const MetalRTShaderLowering::TraversalClassOutcome &outcome : lowering.classes) {
@@ -889,7 +895,7 @@ bool RenderingShaderContainerMetal::_set_code_from_spirv(const ReflectShader &p_
 							String(shader_name.get_data()), outcome.detail));
 				}
 			}
-			if (!use_intersector && OS::get_singleton()->get_environment("GODOT_MTL_RT_INTERSECTOR") == "0") {
+			if (mode == MetalRTShaderLowering::TRAVERSAL_CLASS_NONE && OS::get_singleton()->get_environment("GODOT_MTL_RT_INTERSECTOR") == "0") {
 				print_verbose("Metal RT: intersector fast path disabled by GODOT_MTL_RT_INTERSECTOR=0 for " + String(shader_name.get_data()));
 			}
 		}
@@ -1054,7 +1060,7 @@ bool RenderingShaderContainerMetal::is_rt_intersector_lane_compatible() const {
 		return true;
 	}
 
-	const bool expected_intersector = _use_rt_intersector();
+	const MetalRTShaderLowering::TraversalClassBits expected_mode = _rt_opaque_mode();
 	for (uint32_t shader_index = 0; shader_index < shaders.size(); shader_index++) {
 		const RenderingShaderContainer::Shader &shader = shaders[shader_index];
 		const StageData &shader_data = mtl_shaders[shader_index];
@@ -1065,11 +1071,11 @@ bool RenderingShaderContainerMetal::is_rt_intersector_lane_compatible() const {
 		// TRAVERSAL_METADATA: the compile-time traversal metadata replaces source re-parsing.
 		// A stage that was eligible for the opaque intersector class must have
 		// been compiled for the lane that is active now.
-		const bool compiled_intersector = (shader_data.rt_traversal_applied_mask & MetalRTShaderLowering::TRAVERSAL_CLASS_OPAQUE_TRIANGLES) != 0;
+		constexpr uint32_t opaque_modes = MetalRTShaderLowering::TRAVERSAL_CLASS_OPAQUE_TRIANGLES | MetalRTShaderLowering::TRAVERSAL_CLASS_OPAQUE_SHADOWS;
+		const uint32_t compiled_mode = shader_data.rt_traversal_applied_mask & opaque_modes;
 		const bool eligible = (shader_data.rt_traversal_eligible_mask & MetalRTShaderLowering::TRAVERSAL_CLASS_OPAQUE_TRIANGLES) != 0;
-		if (eligible && compiled_intersector != expected_intersector) {
-			print_verbose(vformat("Metal RT: rejecting cached RT shader from the %s lane; the %s lane is active",
-					compiled_intersector ? "intersector" : "query", expected_intersector ? "intersector" : "query"));
+		if (eligible && compiled_mode != expected_mode) {
+			print_verbose(vformat("Metal RT: rejecting cached RT shader with opaque mode %d, expected %d", compiled_mode, uint32_t(expected_mode)));
 			return false;
 		}
 	}

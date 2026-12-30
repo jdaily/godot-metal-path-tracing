@@ -2447,7 +2447,19 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		// declares the guide image bindings.
 		compute_modes.push_back("\n");
 		compute_modes.push_back("\n#define DENOISER_GUIDES_ENABLED\n#define GUIDE_PASS_MODE\n");
-		compute_shader.initialize(compute_modes, p_defines);
+		// The Metal test override changes native shader lowering after SPIR-V
+		// compilation. Key only these compute variants by the forced traversal
+		// mode so testing one cannot overwrite the other or the device default.
+		String compute_defines = p_defines;
+#ifdef METAL_ENABLED
+		if (RD::get_singleton()->get_device_api_name() == "Metal") {
+			const String traversal_override = OS::get_singleton()->get_environment("GODOT_MTL_RT_INTERSECTOR");
+			if (traversal_override == "0" || traversal_override == "1" || traversal_override == "shadow") {
+				compute_defines += "\n#define METAL_RT_TRAVERSAL_OVERRIDE " + traversal_override + "\n";
+			}
+		}
+#endif
+		compute_shader.initialize(compute_modes, compute_defines);
 	} else {
 		// Raygen: one mode per bitmask of RAYGEN_SHADER_OPTIONS.
 		const uint32_t variant_count = 1u << RAYGEN_SHADER_OPTION_COUNT;

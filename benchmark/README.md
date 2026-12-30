@@ -109,3 +109,49 @@ introduce hundreds of colors into an otherwise flat ID image. The geometry
 test uses layers 1 and 2 for the main objects and the negative-scale
 visibility probe. The material scene uses only layer 1. Keep both capture
 masks in sync with those fixture definitions.
+
+### Isolate native shadow traversal on Metal
+
+Run from the repository root with a Metal editor built with tests enabled.
+Keep the executable under `bin/` so it can find the checked-in MSL fixtures.
+
+```sh
+bin/godot.macos.editor.arm64 --test --test-case='*[MetalRT]*' --test-case-exclude='*[GPU]*'
+python3 tests/metal_rt/run_mac_rt_tests.py --stage caps --stage intersector-parity --parity-lane shadow
+```
+
+The default parity test still compares both native operations against queries.
+The shadow test verifies injection of `opaque_shadows` and compares against the
+same forced-query control with the original pixel limits. Both runs need
+identical camera layers and a dedicated viewport. Keep the raw ID images.
+A resampled editor view can blend IDs even when the geometry is unchanged.
+The runner disables asynchronous shader compilation only in its disposable
+parity projects. Otherwise a late shader swap can leave a white fallback in
+one image at the fixed reload frame. The verifier checks the expected cyan
+box in both images in addition to comparing the pixels. Keep asynchronous
+reload coverage in the ordinary material test and check gameplay separately.
+
+For a benchmark, start fresh processes with the variable below. Leave shader
+validation and counters off for wall-time repeats. Use a separate counter run
+to distinguish guide work from main tracing. Keep the same camera, sample
+sequence, bounce limit, light settings and output resolution across runs.
+
+| GODOT_MTL_RT_INTERSECTOR | Closest hit | Opaque shadow |
+|---|---|---|
+| unset | Device policy | Device policy |
+| 0 | Query | Query |
+| shadow | Query | Native where eligible |
+| 1 | Native where eligible | Native where eligible |
+
+The shadow option leaves the closest-hit query in place for camera and
+secondary rays. It retains the mixed-scene fallback for alpha-tested hits.
+The forced compute variant has a separate shader key. Cache validation
+distinguishes partial and full native lowering even for material variants.
+
+This is a profiling option. An M2 Pro test of a 175-instance cabin at
+1280 × 720, one sample and two bounces measured 317.15 ms for the main
+query encoder and 269.50 ms with the initial shadow-only prototype. The
+guide medians were 23.21 and 22.93 ms. Each used 32 samples after 24
+warmups. These scene-specific measurements do not predict mixed-scene
+performance. Keep device defaults until mixed geometry, motion and a range
+of GPUs have comparable coverage.

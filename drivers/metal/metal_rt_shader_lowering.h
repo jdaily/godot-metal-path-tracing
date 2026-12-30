@@ -94,6 +94,8 @@ public:
 		// Procedural (AABB) geometry. Requires bounding-box intersection
 		// functions in an intersection function table.
 		TRAVERSAL_CLASS_PROCEDURAL = 1 << 2,
+		// Partial opaque lowering. Keep the closest-hit query for every bounce.
+		TRAVERSAL_CLASS_OPAQUE_SHADOWS = 1 << 3,
 	};
 
 	enum class TraversalClassStatus {
@@ -120,11 +122,11 @@ public:
 		bool any_applied() const { return applied_class_mask != TRAVERSAL_CLASS_NONE; }
 	};
 
-	// Metadata-driven lowering over the registry. With p_apply=false the
+	// Metadata-driven lowering over the registry. With TRAVERSAL_CLASS_NONE the
 	// source is only probed (nothing is modified); the result still reports
 	// which classes were eligible, which the container records so cached MSL
 	// compiled for the other traversal lane can be rejected without re-parsing.
-	static TraversalLoweringResult apply_traversal_lowering(std::string &p_source, bool p_apply = true);
+	static TraversalLoweringResult apply_traversal_lowering(std::string &p_source, TraversalClassBits p_opaque_mode = TRAVERSAL_CLASS_OPAQUE_TRIANGLES);
 	static const char *traversal_class_name(uint32_t p_class_bit);
 	static const char *traversal_class_status_name(TraversalClassStatus p_status);
 

@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from image_diff import ImageDiffError, read_rgba8_png, write_rgba8_png
+from verify_material_scene import region_mean_rgb
 
 FIXTURES: dict[str, dict[str, Any]] = {
     "e0_hg0": {
@@ -50,6 +51,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Compare default and forced-query Metal RT captures.")
     parser.add_argument("artifact_dir", type=Path)
     parser.add_argument("fixture", choices=tuple(FIXTURES))
+    parser.add_argument("--native-lane", choices=("1", "shadow"), default="1")
     return parser.parse_args()
 
 
@@ -67,7 +69,7 @@ def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def verify(artifact_dir: Path, fixture: str) -> int:
+def verify(artifact_dir: Path, fixture: str, native_lane: str = "1") -> int:
     contract = FIXTURES[fixture]
     manifests: dict[str, dict[str, Any]] = {}
     for label in ("cold", "query"):
@@ -103,6 +105,12 @@ def verify(artifact_dir: Path, fixture: str) -> int:
             if manifests[label].get("captures", {}).get(kind) != sha256(path):
                 raise VerificationError(f"capture digest mismatch: {path}")
             images[label] = data
+            if fixture == "e2_materials" and kind == "mutated_beauty":
+                # The reloaded fixture emits cyan. Two identical white fallback
+                # materials must not qualify as a traversal match.
+                red, green, blue = region_mean_rgb(data, 40, 27, 47, 36)
+                if min(green, blue) <= red:
+                    failures.append(f"{label} did not render the reloaded cyan material")
 
         reference = images["cold"]
         actual = images["query"]
@@ -139,7 +147,7 @@ def verify(artifact_dir: Path, fixture: str) -> int:
         "failures": failures,
         "fixture": fixture,
         "fixture_revision": contract["revision"],
-        "default_lane": "GODOT_MTL_RT_INTERSECTOR=1",
+        "default_lane": f"GODOT_MTL_RT_INTERSECTOR={native_lane}",
         "comparison_lane": "GODOT_MTL_RT_INTERSECTOR=0",
         "comparison": comparisons,
     }
@@ -154,7 +162,7 @@ def verify(artifact_dir: Path, fixture: str) -> int:
 def main() -> int:
     args = parse_args()
     try:
-        return verify(args.artifact_dir.resolve(), args.fixture)
+        return verify(args.artifact_dir.resolve(), args.fixture, args.native_lane)
     except (OSError, ImageDiffError, VerificationError) as error:
         print(f"METAL_RT_INTERSECTOR_INTERSECTOR_PARITY=failed fixture={args.fixture} error={error}", file=sys.stderr)
         return 1

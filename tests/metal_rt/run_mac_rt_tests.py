@@ -92,6 +92,12 @@ def parse_args() -> argparse.Namespace:
         choices=(*VALID_STAGES, "all"),
         help="Stage to run; repeat for multiple stages (default: all).",
     )
+    parser.add_argument(
+        "--parity-lane",
+        choices=("full", "shadow"),
+        default="full",
+        help="Compare both native traversals or just shadow traversal against forced queries.",
+    )
     parser.add_argument("--arch", choices=("arm64", "x86_64"), default="arm64")
     parser.add_argument(
         "--binary",
@@ -577,6 +583,9 @@ def make_commands(
         ])
 
     if "intersector-parity" in stages:
+        shadows_only = args.parity_lane == "shadow"
+        native_lane = "shadow" if shadows_only else "1"
+        native_class = "opaque_shadows" if shadows_only else "opaque_triangles"
         parity_environment = {
             **METAL_VALIDATION_ENVIRONMENT,
             "GODOT_MRT_EDITOR_CAPTURE": "1",
@@ -632,11 +641,11 @@ def make_commands(
                     **parity_environment,
                     "GODOT_MRT_FIXTURE": "e1_geometry",
                     "GODOT_MRT_CAPTURE_LABEL": "cold",
-                    "GODOT_MTL_RT_INTERSECTOR": "1",
+                    "GODOT_MTL_RT_INTERSECTOR": native_lane,
                 },
                 required_log_patterns=(
                     *geometry_markers,
-                    "opaque_triangles native lane injected",
+                    f"{native_class} native lane injected",
                 ),
                 forbidden_log_patterns=METAL_VALIDATION_FORBIDDEN_PATTERNS,
             ),
@@ -660,7 +669,7 @@ def make_commands(
             ),
             command_record(
                 "intersector-parity-geometry-verify",
-                [sys.executable, str(INTERSECTOR_PARITY_VERIFY_SCRIPT), str(artifact_dir), "e1_geometry"],
+                [sys.executable, str(INTERSECTOR_PARITY_VERIFY_SCRIPT), str(artifact_dir), "e1_geometry", "--native-lane", native_lane],
                 requires_passed="intersector-parity-geometry-query" if args.arch == "arm64" else None,
                 preset_skip_reason="unsupported_arch" if args.arch != "arm64" else None,
                 required_log_patterns=("METAL_RT_INTERSECTOR_INTERSECTOR_PARITY=passed fixture=e1_geometry",),
@@ -674,11 +683,11 @@ def make_commands(
                     **parity_environment,
                     "GODOT_MRT_FIXTURE": "e2_materials",
                     "GODOT_MRT_CAPTURE_LABEL": "cold",
-                    "GODOT_MTL_RT_INTERSECTOR": "1",
+                    "GODOT_MTL_RT_INTERSECTOR": native_lane,
                 },
                 required_log_patterns=(
                     *material_markers,
-                    "opaque_triangles native lane injected",
+                    f"{native_class} native lane injected",
                 ),
                 forbidden_log_patterns=METAL_VALIDATION_FORBIDDEN_PATTERNS,
             ),
@@ -702,7 +711,7 @@ def make_commands(
             ),
             command_record(
                 "intersector-parity-material-verify",
-                [sys.executable, str(INTERSECTOR_PARITY_VERIFY_SCRIPT), str(artifact_dir), "e2_materials"],
+                [sys.executable, str(INTERSECTOR_PARITY_VERIFY_SCRIPT), str(artifact_dir), "e2_materials", "--native-lane", native_lane],
                 requires_passed="intersector-parity-material-query" if args.arch == "arm64" else None,
                 preset_skip_reason="unsupported_arch" if args.arch != "arm64" else None,
                 required_log_patterns=("METAL_RT_INTERSECTOR_INTERSECTOR_PARITY=passed fixture=e2_materials",),
@@ -871,6 +880,13 @@ def run_command(command: dict[str, Any], index: int, artifact_dir: Path, dry_run
             directory = resources.enter_context(tempfile.TemporaryDirectory(prefix="metal-rt-"))
             project = Path(directory) / "editor"
             shutil.copytree(EDITOR_SCENE_PROJECT, project, ignore=shutil.ignore_patterns(".godot"))
+            # Compare the same shader generation. A cold asynchronous compile
+            # can otherwise leave one lane on its fallback at the reload frame.
+            # Scope this to the disposable parity project. Ordinary editor
+            # tests still exercise the default asynchronous swap.
+            (project / "override.cfg").write_text(
+                "[rendering]\npathtracing/async_shader_compilation=false\n", encoding="utf-8"
+            )
             invocation[invocation.index("--path") + 1] = str(project)
         # Tests that produce image evidence (for example the PATH_TRACER controlled
         # scene) write it into the stage artifact directory via this variable.

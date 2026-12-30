@@ -31,6 +31,7 @@
 #pragma once
 
 #include "drivers/metal/metal_device_profile.h"
+#include "drivers/metal/metal_rt_shader_lowering.h"
 #include "drivers/metal/sha256_digest.h"
 #include "servers/rendering/rendering_device_driver.h"
 #include "servers/rendering/rendering_shader_container.h"
@@ -259,7 +260,7 @@ private:
 private:
 	const MetalDeviceProfile *device_profile = nullptr;
 	bool export_mode = false;
-	bool _use_rt_intersector() const;
+	MetalRTShaderLowering::TraversalClassBits _rt_opaque_mode() const;
 
 	Vector<UniformData> mtl_reflection_binding_set_uniforms_data; // compliment to reflection_binding_set_uniforms_data
 

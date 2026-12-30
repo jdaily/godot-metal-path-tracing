@@ -637,6 +637,23 @@ TEST_CASE("[MetalRT] P3 rejects pre-v3 Metal shader containers before stage deco
 	CHECK_FALSE(loaded);
 }
 
+TEST_CASE("[MetalRT] Shadow-only traversal preserves closest-hit queries and the mixed shadow fallback") {
+	using Lowering = MetalRTShaderLowering;
+	std::string source = load_msl_rewrite_fixture("intersector_scene_fixture.metal");
+	REQUIRE_FALSE(source.empty());
+	const std::string original = source;
+	const auto probe = Lowering::apply_traversal_lowering(source, Lowering::TRAVERSAL_CLASS_NONE);
+	CHECK_FALSE(probe.any_applied());
+	CHECK(source == original);
+	const auto result = Lowering::apply_traversal_lowering(source, Lowering::TRAVERSAL_CLASS_OPAQUE_SHADOWS);
+	CHECK(result.eligible_class_mask == probe.eligible_class_mask);
+	CHECK(result.applied_class_mask == Lowering::TRAVERSAL_CLASS_OPAQUE_SHADOWS);
+	CHECK(source.find("return godot_trace_material_intersector(") == std::string::npos);
+	CHECK(source.find("float query_max_distance = opaque_hit") == std::string::npos);
+	CHECK(source.find("return godot_trace_shadow_blocked_intersector(origin, direction, max_distance, 0x01u, tlas)") != std::string::npos);
+	CHECK(source.find("trace_shadow_blocked_query(origin, direction, max_distance, 0x02u,") != std::string::npos);
+}
+
 TEST_CASE("[MetalRT] B2 production MSL rewrite injects closest-hit and shadow intersectors") {
 	std::string source = load_msl_rewrite_fixture("intersector_scene_fixture.metal");
 	REQUIRE_FALSE(source.empty());

@@ -324,6 +324,9 @@ constexpr TraversalClassDesc TRAVERSAL_CLASS_REGISTRY[] = {
 } // namespace
 
 const char *MetalRTShaderLowering::traversal_class_name(uint32_t p_class_bit) {
+	if (p_class_bit == TRAVERSAL_CLASS_OPAQUE_SHADOWS) {
+		return "opaque_shadows";
+	}
 	for (const TraversalClassDesc &desc : TRAVERSAL_CLASS_REGISTRY) {
 		if (desc.class_bit == p_class_bit) {
 			return desc.name;
@@ -346,7 +349,8 @@ const char *MetalRTShaderLowering::traversal_class_status_name(TraversalClassSta
 	return "unknown";
 }
 
-MetalRTShaderLowering::TraversalLoweringResult MetalRTShaderLowering::apply_traversal_lowering(std::string &p_source, bool p_apply) {
+MetalRTShaderLowering::TraversalLoweringResult MetalRTShaderLowering::apply_traversal_lowering(std::string &p_source, TraversalClassBits p_opaque_mode) {
+	const bool apply = p_opaque_mode != TRAVERSAL_CLASS_NONE;
 	TraversalLoweringResult result;
 
 	// Shared kernel prerequisites: the scene trace anchors and the RT_FLAGS
@@ -374,14 +378,15 @@ MetalRTShaderLowering::TraversalLoweringResult MetalRTShaderLowering::apply_trav
 	// Probe-only calls are on the query lane. Avoid copying and injecting the
 	// full generated MSL merely to discard it after collecting eligibility.
 	std::string source;
-	if (p_apply) {
+	if (apply) {
 		source = p_source;
 	}
 	bool modified = false;
 
 	for (const TraversalClassDesc &desc : TRAVERSAL_CLASS_REGISTRY) {
 		TraversalClassOutcome outcome;
-		outcome.class_bit = desc.class_bit;
+		const bool shadows_only = desc.class_bit == TRAVERSAL_CLASS_OPAQUE_TRIANGLES && p_opaque_mode == TRAVERSAL_CLASS_OPAQUE_SHADOWS;
+		outcome.class_bit = shadows_only ? TRAVERSAL_CLASS_OPAQUE_SHADOWS : desc.class_bit;
 
 		if (desc.helpers == nullptr) {
 			outcome.status = TraversalClassStatus::NOT_IMPLEMENTED;
@@ -396,7 +401,7 @@ MetalRTShaderLowering::TraversalLoweringResult MetalRTShaderLowering::apply_trav
 			continue;
 		}
 
-		if (!p_apply) {
+		if (!apply) {
 			bool eligible = true;
 			for (uint32_t i = 0; i < desc.injection_count; i++) {
 				if (!_msl_has_function_injection_layout(p_source, desc.injections[i].anchor_signature)) {
@@ -422,6 +427,9 @@ MetalRTShaderLowering::TraversalLoweringResult MetalRTShaderLowering::apply_trav
 		if (applied) {
 			trial.insert(_msl_function_insert_pos(trial, first_anchor), desc.helpers);
 			for (uint32_t i = 0; i < desc.injection_count; i++) {
+				if (shadows_only && desc.injections[i].mismatch_status == IntersectorPatchStatus::TRACE_MATERIAL_LAYOUT) {
+					continue;
+				}
 				std::string dispatch_body = desc.injections[i].dispatch_body;
 				if (!_msl_expand_forwarded_parameters(trial, desc.injections[i].anchor_signature, dispatch_body) ||
 						!_msl_inject_after_function_brace(trial, desc.injections[i].anchor_signature, dispatch_body.c_str())) {
@@ -439,15 +447,15 @@ MetalRTShaderLowering::TraversalLoweringResult MetalRTShaderLowering::apply_trav
 		if (applied) {
 			source = std::move(trial);
 			modified = true;
-			result.applied_class_mask |= desc.class_bit;
+			result.applied_class_mask |= outcome.class_bit;
 			result.eligible_class_mask |= desc.class_bit;
 			outcome.status = TraversalClassStatus::APPLIED;
-			outcome.detail = String(desc.name) + " native lane injected";
+			outcome.detail = String(traversal_class_name(outcome.class_bit)) + " native lane injected";
 		}
 		result.classes.push_back(outcome);
 	}
 
-	if (p_apply && modified) {
+	if (apply && modified) {
 		p_source = std::move(source);
 	}
 	return result;
@@ -457,7 +465,7 @@ MetalRTShaderLowering::IntersectorPatchResult MetalRTShaderLowering::patch_scene
 	// Compatibility facade over the traversal-class registry: reports the
 	// opaque-triangle class outcome using the original status vocabulary.
 	IntersectorPatchResult result;
-	TraversalLoweringResult lowering = apply_traversal_lowering(p_source, /*p_apply=*/true);
+	TraversalLoweringResult lowering = apply_traversal_lowering(p_source);
 	if (lowering.kernel_status != IntersectorPatchStatus::APPLIED) {
 		result.status = lowering.kernel_status;
 		result.detail = lowering.kernel_detail;
