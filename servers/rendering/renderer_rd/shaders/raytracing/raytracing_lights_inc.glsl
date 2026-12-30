@@ -304,6 +304,16 @@ vec3 lights_evaluate_direct_lighting(
 
 	RTLightData light = rt_lights[selected_idx];
 	vec2 u = rand2(rng_state);
+	// Preserve the random stream for the next segment, even for a light
+	// that has been explicitly disabled for indirect illumination.
+	float indirect_mul = is_indirect_bounce ? light.indirect_energy : 1.0;
+	if (indirect_mul == 0.0) {
+		return vec3(0.0);
+	}
+
+	vec3 L;
+	float shadow_dist;
+	float atten = 1.0;
 
 	// === POSITIONAL LIGHT PATH (omni + spot) ===
 	if (light.type == RT_LIGHT_TYPE_OMNI || light.type == RT_LIGHT_TYPE_SPOT) {
@@ -316,8 +326,6 @@ vec3 lights_evaluate_direct_lighting(
 		}
 
 		float dist = sqrt(dist_sq);
-		vec3 L;
-		float shadow_dist;
 
 		if (light.radius <= 0.01) {
 			// True point light: exact direction.
@@ -353,51 +361,28 @@ vec3 lights_evaluate_direct_lighting(
 			spot_atten = 1.0 - pow(spot_rim, light.inv_spot_attenuation);
 		}
 
-		if (!lights_trace_shadow_ray(hit_pos, L, shadow_dist, rng_state)) {
-			return vec3(0.0);
-		}
-
-		// Evaluate BRDF (diffuse + specular separately for specular_amount control).
-		vec3 brdf_diffuse, brdf_specular;
-		evalCombinedBRDFSeparate(N, L, V, material, brdf_diffuse, brdf_specular);
-
-		// Distance attenuation.
 		LightSample ls_atten;
 		ls_atten.distance_sq = dist_sq;
-		float atten = lights_get_attenuation(ls_atten, light.inv_max_range, light.attenuation) * spot_atten;
-
-		float spec_mul = lights_get_specular_multiplier(light.specular_amount, material.roughness);
-		vec3 brdf_value = brdf_diffuse + brdf_specular * spec_mul;
-
-		float indirect_mul = is_indirect_bounce ? light.indirect_energy : 1.0;
-
-		// NdotL is already included in brdf_value (evalLambertian/evalMicrofacet bake it in).
-		vec3 contribution = brdf_value * light.emission * atten * indirect_mul;
-		return contribution / max(light_select_pdf, 1e-10);
-	}
-	// === CONE LIGHT PATH (directional) ===
-	else {
+		atten = lights_get_attenuation(ls_atten, light.inv_max_range, light.attenuation) * spot_atten;
+	} else {
 		LightSample ls = lights_prepare_sample(hit_pos, light);
 		float light_pdf;
-		vec3 L = lights_sample_cone(ls, u, light_pdf);
-
-		float NdotL = dot(N, L);
-		if (NdotL <= 0.0) {
+		L = lights_sample_cone(ls, u, light_pdf);
+		shadow_dist = ls.max_distance;
+		if (dot(N, L) <= 0.0) {
 			return vec3(0.0);
 		}
-
-		if (!lights_trace_shadow_ray(hit_pos, L, ls.max_distance, rng_state)) {
-			return vec3(0.0);
-		}
-
-		vec3 brdf_diffuse, brdf_specular;
-		evalCombinedBRDFSeparate(N, L, V, material, brdf_diffuse, brdf_specular);
-
-		float spec_mul = lights_get_specular_multiplier(light.specular_amount, material.roughness);
-		vec3 brdf_value = brdf_diffuse + brdf_specular * spec_mul;
-
-		float indirect_mul = is_indirect_bounce ? light.indirect_energy : 1.0;
-
-		return brdf_value * light.emission * indirect_mul / max(light_select_pdf, 1e-10);
 	}
+
+	// Adjacent secondary hits can select different kinds of lights. Rejoin
+	// before traversal so they issue one visibility query from the same site.
+	if (!lights_trace_shadow_ray(hit_pos, L, shadow_dist, rng_state)) {
+		return vec3(0.0);
+	}
+	vec3 brdf_diffuse, brdf_specular;
+	evalCombinedBRDFSeparate(N, L, V, material, brdf_diffuse, brdf_specular);
+	float spec_mul = lights_get_specular_multiplier(light.specular_amount, material.roughness);
+	vec3 brdf_value = brdf_diffuse + brdf_specular * spec_mul;
+	vec3 contribution = brdf_value * light.emission * atten * indirect_mul;
+	return contribution / max(light_select_pdf, 1e-10);
 }

@@ -155,3 +155,29 @@ guide medians were 23.21 and 22.93 ms. Each used 32 samples after 24
 warmups. These scene-specific measurements do not predict mixed-scene
 performance. Keep device defaults until mixed geometry, motion and a range
 of GPUs have comparable coverage.
+
+### Share the direct lighting query across emitter types
+
+Hold traversal fixed while comparing the lighting shader. Directional,
+omni and spot light samples retain their own proposal and distance rules.
+Once the winning direction is known they rejoin before tracing visibility
+and evaluating the diffuse and specular terms. This removes two divergent
+call sites for expensive work. There is still one visibility test per
+eligible lighting sample. Zero indirect gain can skip visibility at secondary
+hits after the random pair has been consumed. Keep signed emitters, finite
+lights, cutouts and smooth shadow origins in the test.
+
+On an M2 Pro with a local development renderer and the same 175-instance
+cabin, a fixed sample, no BLAS compaction and no counters, median draw
+interval fell from 346.66 to 261.22 ms with queries forced in both runs.
+The displayed readback differed by 0.060 mean absolute RGB code values on
+a 0 to 255 scale. The raw readback after disabling denoising and history
+differed at one pixel by at most eight channel levels. Enabling the separate
+shadow option reduced the median interval to 223.83 ms with the same raw
+pixels as the new query path. Filtered images showed greater variation.
+Do not infer a general speedup or exact image equality from one scene.
+
+The isolated build of the two patches passed the six geometry and four
+material comparisons under Metal validation, including exact material IDs.
+Those checks compare traversal modes with the same lighting shader. Repeat
+the old versus new shader comparison separately on each target backend.
