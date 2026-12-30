@@ -19,6 +19,7 @@ var _angle := 0.0
 var _cpu_times: Array[float] = []
 var _wall_frame_times: Array[float] = []
 var _measure_start_usec := 0
+var _last_frame_usec := 0
 var _orbit_enabled := true
 var _mixed_alpha_enabled := false
 
@@ -167,12 +168,16 @@ func _process(delta: float) -> void:
 		_angle += ORBIT_SPEED * delta
 		_place_camera()
 
+	# Simulation delta can be smoothed, clamped or fixed. Use the same
+	# monotonic interval for wall-time percentiles and throughput.
+	var now := Time.get_ticks_usec()
 	_frame += 1
 	if _frame == WARMUP_FRAMES:
-		_measure_start_usec = Time.get_ticks_usec()
+		_measure_start_usec = now
 	if _frame > WARMUP_FRAMES:
 		_cpu_times.append(Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0)
-		_wall_frame_times.append(delta * 1000.0)
+		_wall_frame_times.append(float(now - _last_frame_usec) / 1000.0)
+	_last_frame_usec = now
 
 	var measure_frames := MEASURE_FRAMES
 	var measure_env := OS.get_environment("GODOT_PERF_MEASURE_FRAMES")
@@ -192,8 +197,9 @@ func _process(delta: float) -> void:
 
 
 func _report() -> void:
-	var elapsed_seconds := float(Time.get_ticks_usec() - _measure_start_usec) / 1000000.0
+	var elapsed_seconds := float(_last_frame_usec - _measure_start_usec) / 1000000.0
 	var average_fps := float(_wall_frame_times.size()) / elapsed_seconds
+	print("PERF_ORBIT_VIEWPORT=%s" % str(get_viewport().get_visible_rect().size))
 	print("PERF_ORBIT_FRAMES=%d" % _frame)
 	print("PERF_ORBIT_MEASURED_FRAMES=%d" % _wall_frame_times.size())
 	print("PERF_ORBIT_AVG_FPS=%.2f" % average_fps)

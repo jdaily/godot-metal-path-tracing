@@ -25,3 +25,16 @@ GODOT_BENCHMARK_QUICK=1 ./benchmark/RUN\ BENCHMARK.command
 Please include machine model, chip, macOS, source commit, exact configuration,
 and a concise result table when submitting a benchmark PR. Do not add binaries,
 `.godot/`, or raw logs.
+
+### Check timing before comparing GPU changes
+
+The orbit uses simulation delta for camera motion. Wall-time samples and
+throughput use the same monotonic clock boundaries after warm-up. For a
+sanity check run with `--fixed-fps 10` and `GODOT_PERF_NO_ORBIT=1`. A fixed
+simulation step used to force the reported percentiles to 100 ms even when
+the renderer was much faster. The mean wall time in ms multiplied by the
+reported average FPS should be about 1000 within printing precision.
+
+Record the viewport and scale alongside the display size. These timings
+represent process intervals. Use a presentation trace to count displayed
+frames. Keep captures and GPU validation separate from timed trials.
