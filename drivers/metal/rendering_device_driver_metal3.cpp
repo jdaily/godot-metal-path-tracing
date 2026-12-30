@@ -55,25 +55,29 @@ RenderingDeviceDriverMetal::Fence::~Fence() {
 	dispatch_release(group);
 }
 
+void RenderingDeviceDriverMetal::Fence::track(MTL::CommandBuffer *p_command) {
+	dispatch_group_enter(group);
+	p_command->addCompletedHandler(completed_handler);
+}
+
 void RenderingDeviceDriverMetal::Fence::signal(MDCommandBuffer *p_commands) {
 	DEV_ASSERT(dispatch_group_wait(group, DISPATCH_TIME_NOW) == 0);
 	for (const auto &segment : p_commands->get_trace_segments()) {
-		dispatch_group_enter(group);
-		segment->addCompletedHandler(completed_handler);
+		track(segment.get());
 	}
-	dispatch_group_enter(group);
-	p_commands->get_command_buffer()->addCompletedHandler(completed_handler);
+	track(p_commands->get_command_buffer());
 }
 
-Error RenderingDeviceDriverMetal::Fence::wait(uint32_t p_timeout_ms) {
+Error RenderingDeviceDriverMetal::Fence::wait() {
+	constexpr uint32_t timeout_ms = 2000;
 	// A single frame may include several expensive ray segments. Report
 	// progress separately from a full interval with no completions.
 	uint32_t observed = completed.get();
-	while (dispatch_group_wait(group, dispatch_time(DISPATCH_TIME_NOW, int64_t(p_timeout_ms) * NSEC_PER_MSEC)) != 0) {
+	while (dispatch_group_wait(group, dispatch_time(DISPATCH_TIME_NOW, int64_t(timeout_ms) * NSEC_PER_MSEC)) != 0) {
 		const uint32_t current = completed.get();
 		if (current != observed) {
 #ifdef DEBUG_ENABLED
-			print_line(vformat("Metal frame pending after %d ms, %d command buffers completed during poll.", p_timeout_ms, current - observed));
+			print_line(vformat("Metal frame pending after %d ms, %d command buffers completed during poll.", timeout_ms, current - observed));
 #endif
 			observed = current;
 			continue;
@@ -162,7 +166,7 @@ RDD::FenceID RenderingDeviceDriverMetal::fence_create() {
 
 Error RenderingDeviceDriverMetal::fence_wait(FenceID p_fence) {
 	Fence *fence = (Fence *)(p_fence.id);
-	return fence->wait(2000);
+	return fence->wait();
 }
 
 void RenderingDeviceDriverMetal::fence_free(FenceID p_fence) {
@@ -193,27 +197,64 @@ RDD::CommandQueueID RenderingDeviceDriverMetal::command_queue_create(CommandQueu
 	return CommandQueueID(1);
 }
 
-void RenderingDeviceDriverMetal::_commit(MDCommandBuffer *p_cmd_buffer) {
-	// Reserve queue order before committing the trailing presentation
-	// buffer. Committing every strip immediately can overload the GPU,
-	// while waiting here can hold the drawable for the entire trace.
-	const auto &segments = p_cmd_buffer->get_trace_segments();
-	constexpr uint32_t window = 2;
-	for (uint32_t i = 0; i < segments.size(); i++) {
-		const auto &segment = segments[i];
+void RenderingDeviceDriverMetal::command_buffer_prepare_for_swap_chain(CommandBufferID p_cmd_buffer) {
+	MDCommandBuffer *commands = (MDCommandBuffer *)p_cmd_buffer.id;
+	const auto &segments = commands->get_trace_segments();
+	if (sync_mode != HazardTracking || segments.size() <= TRACE_SUBMISSION_WINDOW) {
+		return;
+	}
+
+	// The screen pass acquires its drawable while recording. Behind a long
+	// trace it can expire before presentation, and the screen fence sees
+	// none of the earlier command buffers completing. Native tracking
+	// orders main queue work without any pending semaphore waits.
+#ifdef DEBUG_ENABLED
+	static const bool reported = []() {
+		print_verbose("METAL_RT_PREPRESENT=active");
+		return true;
+	}();
+	(void)reported;
+#endif
+	// Mirror end_segment() before the early submission. Internal uploads
+	// use a separate queue and must be visible to the trace first.
+	{
+		MutexLock lock(copy_queue_mutex);
+		_copy_queue_flush();
+	}
+	_bda_commit_residency();
+	const Span<NS::SharedPtr<MTL::CommandBuffer>> prefix(segments.ptr(), segments.size() - 1);
+	Fence progress;
+	for (const auto &segment : prefix) {
+		progress.track(segment.get());
+	}
+	_submit_trace_segments(prefix);
+	progress.wait();
+	// Leave the last strip and the trailing commands in the normal chain.
+	commands->retain_last_trace_segment();
+}
+
+void RenderingDeviceDriverMetal::_submit_trace_segments(Span<NS::SharedPtr<MTL::CommandBuffer>> p_segments) {
+	// Reserve queue order before committing the trailing command buffer.
+	// Only keep a bounded window of strips executing at a time.
+	for (uint32_t i = 0; i < p_segments.size(); i++) {
+		const auto &segment = p_segments[i];
 		segment->addCompletedHandler(error_handler);
 		segment->enqueue();
-		if (i >= window) {
+		if (i >= TRACE_SUBMISSION_WINDOW) {
 			// Retain only the next buffer. Even a failed predecessor must
 			// drain the queue, otherwise the frame fence can never signal.
-			segments[i - window]->addCompletedHandler([next = segment](MTL::CommandBuffer *) {
+			p_segments[i - TRACE_SUBMISSION_WINDOW]->addCompletedHandler([next = segment](MTL::CommandBuffer *) {
 				next->commit();
 			});
 		}
 	}
-	for (uint32_t i = 0; i < MIN(window, segments.size()); i++) {
-		segments[i]->commit();
+	for (uint32_t i = 0; i < TRACE_SUBMISSION_WINDOW && i < p_segments.size(); i++) {
+		p_segments[i]->commit();
 	}
+}
+
+void RenderingDeviceDriverMetal::_commit(MDCommandBuffer *p_cmd_buffer) {
+	_submit_trace_segments(p_cmd_buffer->get_trace_segments());
 	if (MTL::CommandBuffer *cb = p_cmd_buffer->get_command_buffer()) {
 		cb->addCompletedHandler(error_handler);
 	}

@@ -248,11 +248,20 @@ It does not change the default launch shape or establish a speedup.
 
 ### Metal 3 submission order
 
-Keep frame submission in one place. Both synchronization modes commit
-earlier buffers in queue order, attach the fence and presentation to the
-last buffer, then submit it. Only explicit barriers use semaphore events.
-Native hazard tracking uses a placeholder semaphore ID. Never dereference
-it as an event.
+Both synchronization modes preserve queue order and attach the frame
+fence and presentation to the last buffer. Only explicit barriers use
+semaphore events. Native hazard tracking uses a placeholder semaphore ID.
+Never dereference it as an event.
+
+For a separate screen pass the drawable is acquired during recording.
+With native tracking and more than one submission window of trace
+segments, submit all but the last segment before that acquisition.
+Only the first graph buffer can do this. Flush pending internal copies on
+the separate upload queue first. Wait for trace completions with the
+ordinary fence poll, then leave the last segment and trailing work
+in the frame chain.
+This bounds the work ahead of the drawable, at the cost of blocking the
+recording thread. It does not make a long trace compute any faster.
 
 To exercise both paths on a Mac, set BINARY to an absolute editor path and
 use distinct artifact directories for each run.
@@ -268,7 +277,12 @@ done
 On M2 Pro both modes passed the six geometry and four material captures.
 The debug editor reported `METAL_RT_SEGMENTS=active` only with `none`
 (native hazard tracking), as expected. The fixtures compare image data.
-Check actual presentation and long frame waits separately in a busy scene.
+In verbose debug logs, check for `METAL_RT_PREPRESENT=active` on a
+segmented trace with a separate screen pass. It must be absent under
+explicit barriers. Check actual presentation separately in a busy scene.
+Compare layer presentation and skip counts over the same measured
+window as the draw intervals. Check for fence timeouts, command buffer
+failures and a return to raster. A readable viewport can still be skipped.
 
 ### Compute timestamp validity
 

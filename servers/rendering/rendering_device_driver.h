@@ -459,6 +459,9 @@ public:
 	virtual bool command_buffer_begin(CommandBufferID p_cmd_buffer) = 0;
 	virtual bool command_buffer_begin_secondary(CommandBufferID p_cmd_buffer, RenderPassID p_render_pass, uint32_t p_subpass, FramebufferID p_framebuffer) = 0;
 	virtual void command_buffer_end(CommandBufferID p_cmd_buffer) = 0;
+	// Called on the first closed buffer before recording a separate screen pass.
+	// Drivers with deferred drawable acquisition can pace earlier work here.
+	virtual void command_buffer_prepare_for_swap_chain(CommandBufferID p_cmd_buffer) {}
 	virtual void command_buffer_execute_secondary(CommandBufferID p_cmd_buffer, VectorView<CommandBufferID> p_secondary_cmd_buffers) = 0;
 
 	/********************/

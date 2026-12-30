@@ -1204,6 +1204,9 @@ void RenderingDeviceGraph::_run_render_commands(int32_t p_level, const RecordedC
 				if (draw_list_command->split_cmd_buffer) {
 					// Create or reuse a command buffer and finish recording the current one.
 					driver->command_buffer_end(r_command_buffer);
+					if (r_command_buffer_pool.buffers_used == 0) {
+						driver->command_buffer_prepare_for_swap_chain(r_command_buffer);
+					}
 
 					while (r_command_buffer_pool.buffers_used >= r_command_buffer_pool.buffers.size()) {
 						RDD::CommandBufferID command_buffer = driver->command_buffer_create(r_command_buffer_pool.pool);

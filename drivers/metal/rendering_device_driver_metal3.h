@@ -50,8 +50,9 @@ class API_AVAILABLE(macos(11.0), ios(14.0), tvos(14.0)) RenderingDeviceDriverMet
 		MTL::CommandBufferHandler completed_handler = nullptr;
 		Fence();
 		~Fence();
+		void track(MTL::CommandBuffer *p_command);
 		void signal(MDCommandBuffer *p_commands);
-		Error wait(uint32_t p_timeout_ms);
+		Error wait();
 	};
 
 	struct Semaphore {
@@ -65,6 +66,8 @@ class API_AVAILABLE(macos(11.0), ios(14.0), tvos(14.0)) RenderingDeviceDriverMet
 
 	// Logs the error of a failed command buffer.
 	MTL::CommandBufferHandler error_handler = nullptr;
+	static constexpr uint32_t TRACE_SUBMISSION_WINDOW = 2;
+	void _submit_trace_segments(Span<NS::SharedPtr<MTL::CommandBuffer>> p_segments);
 	void _commit(MDCommandBuffer *p_cmd_buffer);
 
 	// GPU timestamps require barrier synchronization, so the level fences order the
@@ -101,6 +104,7 @@ public:
 	void command_pool_free(CommandPoolID p_cmd_pool) override;
 
 	CommandBufferID command_buffer_create(CommandPoolID p_cmd_pool) override;
+	void command_buffer_prepare_for_swap_chain(CommandBufferID p_cmd_buffer) override;
 
 #pragma mark - Timestamp
 
