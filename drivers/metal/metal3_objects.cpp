@@ -147,6 +147,13 @@ void MDCommandBuffer::_fence_update(MTL::BlitCommandEncoder *p_enc) {
 	}
 }
 
+#ifdef DEBUG_ENABLED
+static bool profile_passes_enabled() {
+	static const bool enabled = OS::get_singleton()->get_environment("GODOT_MTL_PASS_COUNTERS") == "1";
+	return enabled;
+}
+#endif
+
 void MDCommandBuffer::begin_label(const char *p_label_name, const Color &p_color) {
 	NS::SharedPtr<NS::String> s = NS::TransferPtr(NS::String::alloc()->init(p_label_name, NS::UTF8StringEncoding));
 	switch (type) {
@@ -167,12 +174,22 @@ void MDCommandBuffer::begin_label(const char *p_label_name, const Color &p_color
 			break;
 	}
 	label_stack.push_back({ type, false });
+#ifdef DEBUG_ENABLED
+	if (profile_passes_enabled()) {
+		profile_labels.push_back(String::utf8(p_label_name));
+	}
+#endif
 }
 
 void MDCommandBuffer::end_label() {
 	if (label_stack.is_empty()) {
 		return;
 	}
+#ifdef DEBUG_ENABLED
+	if (!profile_labels.is_empty()) {
+		profile_labels.remove_at(profile_labels.size() - 1);
+	}
+#endif
 	LabelStackEntry entry = label_stack[label_stack.size() - 1];
 	label_stack.remove_at(label_stack.size() - 1);
 	if (entry.stale) {
@@ -256,6 +273,11 @@ void MDCommandBuffer::_end() {
 
 void MDCommandBuffer::_commit() {
 	end();
+#ifdef DEBUG_ENABLED
+	if (!profile_passes.is_empty()) {
+		_finish_pass_profile();
+	}
+#endif
 	commandBuffer->commit();
 #ifdef DEBUG_ENABLED
 	profile_samples.reset();
@@ -1367,6 +1389,11 @@ void MDCommandBuffer::render_next_subpass() {
 		}
 	}
 
+#ifdef DEBUG_ENABLED
+	if (profile_passes_enabled()) {
+		_profile_render_pass(desc.get());
+	}
+#endif
 	desc->setRasterizationRateMap(fb.rasterization_rate_map);
 	desc->setRenderTargetWidth(MAX((NS::UInteger)MIN(render.render_area.position.x + render.render_area.size.width, fb.size.width), 1u));
 	desc->setRenderTargetHeight(MAX((NS::UInteger)MIN(render.render_area.position.y + render.render_area.size.height, fb.size.height), 1u));
@@ -1594,31 +1621,76 @@ void MDCommandBuffer::ComputeState::end_encoding() {
 #pragma mark - Compute
 
 #ifdef DEBUG_ENABLED
-MTL::ComputeCommandEncoder *MDCommandBuffer::_profile_compute_encoder() {
-	static const bool enabled = OS::get_singleton()->get_environment("GODOT_MTL_RT_COUNTERS") == "1";
-	profile_pending = false;
-	if (!enabled) {
-		return nullptr;
+bool MDCommandBuffer::_reserve_samples(uint32_t p_count) {
+	constexpr uint32_t capacity = 1024;
+	if (profile_next + p_count > capacity) {
+		WARN_PRINT_ONCE("Metal profiling sample capacity exceeded.");
+		return false;
 	}
-
-	// The graph starts compute encoders before binding the pipeline. Attach
-	// counters here, but only resolve encoders that actually trace rays.
-	constexpr uint32_t capacity = 512;
-	MTL::CommandBuffer *cb = command_buffer();
-	if (profile_next == 0) {
-		if (!cb->device()->supportsCounterSampling(MTL::CounterSamplingPointAtStageBoundary)) {
-			return nullptr;
+	if (!profile_samples) {
+		MTL::Device *device = command_buffer()->device();
+		if (!device->supportsCounterSampling(MTL::CounterSamplingPointAtStageBoundary)) {
+			return false;
 		}
-		QueryPool *pool = QueryPool::create(cb->device(), capacity);
+		QueryPool *pool = QueryPool::create(device, capacity);
 		if (!pool) {
-			return nullptr;
+			return false;
 		}
 		profile_samples = NS::RetainPtr(pool->get_sample_buffer());
 		memdelete(pool);
 	}
-	if (profile_next >= capacity) {
-		WARN_PRINT_ONCE("Metal RT profiling: compute sample capacity exceeded.");
+	return true;
+}
+
+void MDCommandBuffer::_profile_render_pass(MTL::RenderPassDescriptor *p_desc) {
+	if (!_reserve_samples(4)) {
+		return;
+	}
+	profile_passes.push_back({ profile_next, true, profile_labels.is_empty() ? String() : profile_labels[profile_labels.size() - 1] });
+	MTL::RenderPassSampleBufferAttachmentDescriptor *attachment = p_desc->sampleBufferAttachments()->object(0);
+	attachment->setSampleBuffer(profile_samples.get());
+	attachment->setStartOfVertexSampleIndex(profile_next++);
+	attachment->setEndOfVertexSampleIndex(profile_next++);
+	attachment->setStartOfFragmentSampleIndex(profile_next++);
+	attachment->setEndOfFragmentSampleIndex(profile_next++);
+}
+
+void MDCommandBuffer::_finish_pass_profile() {
+	auto samples = profile_samples;
+	const Vector<PassSample> passes = profile_passes;
+	const uint32_t count = profile_next;
+	profile_passes.clear();
+	commandBuffer->addCompletedHandler([samples, passes, count](MTL::CommandBuffer *p_cb) {
+		if (p_cb->status() != MTL::CommandBufferStatusCompleted) {
+			return;
+		}
+		NS::Data *data = samples->resolveCounterRange(NS::Range::Make(0, count));
+		if (!data || data->length() < count * sizeof(MTL::CounterResultTimestamp)) {
+			return;
+		}
+		const auto *timestamps = static_cast<const MTL::CounterResultTimestamp *>(data->bytes());
+		for (const PassSample &pass : passes) {
+			for (uint32_t stage = 0; stage < (pass.render ? 2u : 1u); stage++) {
+				const uint32_t slot = pass.index + 2 * stage;
+				const uint64_t start = timestamps[slot].timestamp;
+				const uint64_t end = timestamps[slot + 1].timestamp;
+				if (start && start != COUNTER_ERROR_VALUE && end != COUNTER_ERROR_VALUE && end > start) {
+					const char *name = pass.render ? (stage == 0 ? "vertex" : "fragment") : "compute";
+					fprintf(stderr, "METAL_PASS cb=%.9f slot=%u stage=%s start=%llu duration=%llu label=%s\n", p_cb->GPUStartTime(), slot, name, (unsigned long long)start, (unsigned long long)(end - start), pass.label.utf8().get_data());
+				}
+			}
+		}
+	});
+}
+
+MTL::ComputeCommandEncoder *MDCommandBuffer::_profile_compute_encoder() {
+	static const bool trace = OS::get_singleton()->get_environment("GODOT_MTL_RT_COUNTERS") == "1";
+	profile_pending = false;
+	if ((!trace && !profile_passes_enabled()) || !_reserve_samples(2)) {
 		return nullptr;
+	}
+	if (profile_passes_enabled()) {
+		profile_passes.push_back({ profile_next, false, profile_labels.is_empty() ? String() : profile_labels[profile_labels.size() - 1] });
 	}
 	NS::SharedPtr<MTL::ComputePassDescriptor> desc = NS::TransferPtr(MTL::ComputePassDescriptor::alloc()->init());
 	desc->setDispatchType(MTL::DispatchTypeConcurrent);
@@ -1626,8 +1698,8 @@ MTL::ComputeCommandEncoder *MDCommandBuffer::_profile_compute_encoder() {
 	attachment->setSampleBuffer(profile_samples.get());
 	attachment->setStartOfEncoderSampleIndex(profile_next++);
 	attachment->setEndOfEncoderSampleIndex(profile_next++);
-	MTL::ComputeCommandEncoder *encoder = cb->computeCommandEncoder(desc.get());
-	profile_pending = encoder != nullptr;
+	MTL::ComputeCommandEncoder *encoder = command_buffer()->computeCommandEncoder(desc.get());
+	profile_pending = trace && encoder != nullptr;
 	return encoder;
 }
 

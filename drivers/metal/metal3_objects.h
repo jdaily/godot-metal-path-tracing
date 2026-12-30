@@ -524,7 +524,17 @@ public:
 	// State specific for a compute pass.
 #ifdef DEBUG_ENABLED
 	// Stage-boundary samples belong to the submitted command buffer, not the
-	// reusable command recorder. One pair per compute encoder.
+	// reusable command recorder. Compute has one pair, render has two.
+	struct PassSample {
+		uint32_t index;
+		bool render;
+		String label;
+	};
+	Vector<PassSample> profile_passes;
+	LocalVector<String> profile_labels;
+	bool _reserve_samples(uint32_t p_count);
+	void _profile_render_pass(MTL::RenderPassDescriptor *p_desc);
+	void _finish_pass_profile();
 	NS::SharedPtr<MTL::CounterSampleBuffer> profile_samples;
 	uint32_t profile_next = 0;
 	bool profile_pending = false;
