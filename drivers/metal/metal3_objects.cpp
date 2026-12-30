@@ -257,6 +257,10 @@ void MDCommandBuffer::_end() {
 void MDCommandBuffer::_commit() {
 	end();
 	commandBuffer->commit();
+#ifdef DEBUG_ENABLED
+	profile_samples.reset();
+	profile_next = 0;
+#endif
 	commandBuffer.reset();
 	state_begin = false;
 }
@@ -1589,6 +1593,69 @@ void MDCommandBuffer::ComputeState::end_encoding() {
 
 #pragma mark - Compute
 
+#ifdef DEBUG_ENABLED
+MTL::ComputeCommandEncoder *MDCommandBuffer::_profile_compute_encoder() {
+	static const bool enabled = OS::get_singleton()->get_environment("GODOT_MTL_RT_COUNTERS") == "1";
+	profile_pending = false;
+	if (!enabled) {
+		return nullptr;
+	}
+
+	// The graph starts compute encoders before binding the pipeline. Attach
+	// counters here, but only resolve encoders that actually trace rays.
+	constexpr uint32_t capacity = 512;
+	MTL::CommandBuffer *cb = command_buffer();
+	if (profile_next == 0) {
+		if (!cb->device()->supportsCounterSampling(MTL::CounterSamplingPointAtStageBoundary)) {
+			return nullptr;
+		}
+		QueryPool *pool = QueryPool::create(cb->device(), capacity);
+		if (!pool) {
+			return nullptr;
+		}
+		profile_samples = NS::RetainPtr(pool->get_sample_buffer());
+		memdelete(pool);
+	}
+	if (profile_next >= capacity) {
+		WARN_PRINT_ONCE("Metal RT profiling: compute sample capacity exceeded.");
+		return nullptr;
+	}
+	NS::SharedPtr<MTL::ComputePassDescriptor> desc = NS::TransferPtr(MTL::ComputePassDescriptor::alloc()->init());
+	desc->setDispatchType(MTL::DispatchTypeConcurrent);
+	MTL::ComputePassSampleBufferAttachmentDescriptor *attachment = desc->sampleBufferAttachments()->object(0);
+	attachment->setSampleBuffer(profile_samples.get());
+	attachment->setStartOfEncoderSampleIndex(profile_next++);
+	attachment->setEndOfEncoderSampleIndex(profile_next++);
+	MTL::ComputeCommandEncoder *encoder = cb->computeCommandEncoder(desc.get());
+	profile_pending = encoder != nullptr;
+	return encoder;
+}
+
+void MDCommandBuffer::_profile_trace_encoder(uint32_t p_width, uint32_t p_height) {
+	if (!profile_pending) {
+		return;
+	}
+	profile_pending = false;
+	const uint32_t index = profile_next - 2;
+	auto samples = profile_samples;
+	command_buffer()->addCompletedHandler([samples, index, p_width, p_height](MTL::CommandBuffer *p_cb) {
+		if (p_cb->status() != MTL::CommandBufferStatusCompleted) {
+			return;
+		}
+		NS::Data *data = samples->resolveCounterRange(NS::Range::Make(index, 2));
+		if (!data || data->length() < 2 * sizeof(MTL::CounterResultTimestamp)) {
+			return;
+		}
+		const auto *pair = static_cast<const MTL::CounterResultTimestamp *>(data->bytes());
+		const uint64_t start = pair[0].timestamp;
+		const uint64_t end = pair[1].timestamp;
+		if (start != COUNTER_ERROR_VALUE && end != COUNTER_ERROR_VALUE && end > start) {
+			fprintf(stderr, "METAL_RT_ENCODER size=%ux%u slot=%u start=%llu duration=%llu\n", p_width, p_height, index, (unsigned long long)start, (unsigned long long)(end - start));
+		}
+	});
+}
+#endif
+
 void MDCommandBuffer::compute_begin_pass() {
 	ERR_FAIL_COND_MSG(type == MDCommandBufferStateType::Render, "Compute pass cannot begin while a render pass is active.");
 
@@ -1600,7 +1667,11 @@ void MDCommandBuffer::compute_begin_pass() {
 
 	type = MDCommandBufferStateType::Compute;
 	if (!compute.encoder) {
-		compute.encoder = NS::RetainPtr(command_buffer()->computeCommandEncoder(MTL::DispatchTypeConcurrent));
+		MTL::ComputeCommandEncoder *encoder = nullptr;
+#ifdef DEBUG_ENABLED
+		encoder = _profile_compute_encoder();
+#endif
+		compute.encoder = NS::RetainPtr(encoder ? encoder : command_buffer()->computeCommandEncoder(MTL::DispatchTypeConcurrent));
 		_encode_residency(compute.encoder.get());
 		_fence_wait(compute.encoder.get());
 	}
@@ -1764,6 +1835,7 @@ void MDCommandBuffer::trace_rays(uint32_t p_width, uint32_t p_height, uint32_t p
 	compute.encoder->dispatchThreadgroups(groups, local);
 
 #ifdef DEBUG_ENABLED
+	_profile_trace_encoder(p_width, p_height);
 	// Report the first actual dispatch, not merely device capability. The
 	// editor regression runner also verifies the resulting image pair.
 	static const bool report_dispatch = []() {

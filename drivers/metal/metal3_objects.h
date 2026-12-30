@@ -522,6 +522,16 @@ public:
 	} render;
 
 	// State specific for a compute pass.
+#ifdef DEBUG_ENABLED
+	// Stage-boundary samples belong to the submitted command buffer, not the
+	// reusable command recorder. One pair per compute encoder.
+	NS::SharedPtr<MTL::CounterSampleBuffer> profile_samples;
+	uint32_t profile_next = 0;
+	bool profile_pending = false;
+	MTL::ComputeCommandEncoder *_profile_compute_encoder();
+	void _profile_trace_encoder(uint32_t p_width, uint32_t p_height);
+#endif
+
 	struct ComputeState {
 		MDPipeline *pipeline = nullptr;
 		NS::SharedPtr<MTL::ComputeCommandEncoder> encoder;

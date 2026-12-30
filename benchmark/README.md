@@ -38,3 +38,44 @@ reported average FPS should be about 1000 within printing precision.
 Record the viewport and scale alongside the display size. These timings
 represent process intervals. Use a presentation trace to count displayed
 frames. Keep captures and GPU validation separate from timed trials.
+
+### Separate the Metal trace and denoiser guide encoders
+
+On debug-enabled builds with stage-boundary counter sampling, use the
+following command from the repository root. Leave counters disabled in
+timing comparisons. Repeat without the alpha cards, then without the
+denoiser. Compare each change against the unchanged scene.
+
+```sh
+GODOT_MTL_RT_COUNTERS=1 GODOT_MTL_SYNC_MODE=none GODOT_PERF_NO_ORBIT=1 \
+GODOT_PERF_MIXED_ALPHA=1 GODOT_PERF_DENOISER=2 GODOT_PERF_SPP=1 \
+GODOT_PERF_BOUNCES=2 GODOT_PERF_MEASURE_FRAMES=48 \
+bin/godot.macos.editor.arm64 --path benchmark --resolution 1280x720 \
+    --rendering-driver metal --rendering-method forward_plus --disable-vsync
+```
+
+The diagnostic attaches Metal counter samples to compute encoders before
+the pipeline is known. It prints one `METAL_RT_ENCODER` record per completed
+encoder that dispatched rays. Width and height identify its first dispatch.
+Start and duration are GPU timestamp values in nanoseconds on the tested
+M2 Pro. Check the time base against wall time when porting this probe.
+Slots are local to a command buffer and can change after warm-up. Sort by
+start time. In this one-view scene the renderer submits the path tracer,
+then a separate guide encoder when MetalFX is enabled. With the denoiser
+disabled there should be one tracing encoder per frame. An encoder can
+contain multiple dispatches. A missing sample has unknown cost.
+
+Reads happen after completion without a synchronous GPU wait. Sampling
+can change scheduling. Encoder spans may overlap and exclude presentation.
+Use Instruments for queue behavior and verify display cadence independently.
+
+Redirect both output streams to a fresh log file. Analyze a single
+constant-size view with the expected draw count, including warm-up.
+
+```sh
+python3 benchmark/trace_counters.py run.log --frames 138 --warmup 90 --guides
+```
+
+Omit `--guides` for the raw tracer. The reader checks for adjacent slot
+pairs, complete coverage and one size. Do not feed it a multi-view run or
+a log spanning configuration switches.
