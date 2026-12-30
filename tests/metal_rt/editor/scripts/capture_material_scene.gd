@@ -211,7 +211,9 @@ func _capture(kind: String) -> void:
 func _configure_capture_camera() -> void:
 	if capture_camera != null:
 		capture_camera.fov = 48.0
-		capture_camera.cull_mask = 0xFFFFFFFF
+		# Fixture geometry uses layer 1. Editor grid and axis overlays
+		# otherwise contaminate both beauty and material ID probes.
+		capture_camera.cull_mask = 1
 		capture_camera.look_at_from_position(Vector3(0.0, 4.2, 9.0), Vector3(0.0, 0.7, 0.0))
 
 

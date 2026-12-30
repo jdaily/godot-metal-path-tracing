@@ -102,3 +102,10 @@ The fixtures check geometry and material mutations. They cannot prove which
 rays enter the opaque branch in a mixed production scene. Use a separate
 run without validation to measure that scene. Record all overrides, chip,
 build, internal resolution and presentation state with the result.
+
+The two lanes may include identical contamination. Inspect the raw ID
+images themselves as well as their difference. A grid, axis or gizmo can
+introduce hundreds of colors into an otherwise flat ID image. The geometry
+test uses layers 1 and 2 for the main objects and the negative-scale
+visibility probe. The material scene uses only layer 1. Keep both capture
+masks in sync with those fixture definitions.

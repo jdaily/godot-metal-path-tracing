@@ -244,7 +244,8 @@ func _capture(kind: String) -> void:
 func _configure_capture_camera() -> void:
 	if capture_camera != null:
 		capture_camera.fov = 48.0
-		capture_camera.cull_mask = 0xFFFFFFFF
+		# Keep the layer 2 visibility probe alongside layer 1. Exclude editor overlays.
+		capture_camera.cull_mask = 1 | 2
 		capture_camera.look_at_from_position(Vector3(7.6, 5.2, 9.4), Vector3(0.0, 0.6, 0.0))
 
 
