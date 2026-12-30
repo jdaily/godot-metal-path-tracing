@@ -38,6 +38,27 @@ TEST_FORCE_LINK(test_metal_rt_pipeline)
 
 namespace TestMetalRTPipeline {
 
+TEST_CASE("[MetalRT] Trace threadgroups respect device and compiled pipeline limits") {
+	const MTL::Size reflected(8, 8, 1);
+	const MTL::Size limits(32, 16, 1);
+	auto resolve = [&](const String &p_override) {
+		return MDRaytracingPipeline::resolve_trace_threads(p_override, reflected, limits, 128);
+	};
+
+	const MTL::Size valid = resolve("32x4");
+	CHECK(valid.width == 32);
+	CHECK(valid.height == 4);
+	CHECK(valid.depth == 1);
+	for (const char *invalid : { "", "32", "16x4x1", "0x4", "-1x8", "4x0", "8x2bad", "64x1", "1x32", "32x8", "9999999999999999999x4", "9999999999x9999999999" }) {
+		const MTL::Size fallback = resolve(invalid);
+		CHECK(fallback.width == reflected.width);
+		CHECK(fallback.height == reflected.height);
+		CHECK(fallback.depth == reflected.depth);
+	}
+	const MTL::Size volume = MDRaytracingPipeline::resolve_trace_threads("32x4", MTL::Size(4, 4, 2), limits, 128);
+	CHECK(volume.depth == 2);
+}
+
 struct SyntheticGroups {
 	LocalVector<RDD::PipelineShader> shaders;
 	LocalVector<uint32_t> raygen_indices;

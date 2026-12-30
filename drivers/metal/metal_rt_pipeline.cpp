@@ -29,6 +29,8 @@
 
 #include "metal_objects_shared.h"
 
+#include "core/os/os.h"
+
 bool MDRaytracingPipeline::configure_shader_groups(VectorView<RDD::PipelineShader> p_shaders, VectorView<uint32_t> p_raygen_shader_indices, VectorView<uint32_t> p_miss_shader_indices, VectorView<RDD::HitGroup> p_hit_groups, uint32_t p_max_trace_recursion_depth, String *r_error) {
 	shader_groups.clear();
 	intersection_functions.clear();
@@ -149,6 +151,31 @@ bool MDRaytracingPipeline::configure_shader_groups(VectorView<RDD::PipelineShade
 	return true;
 }
 
+// The compute tracer uses grid coordinates and checks image bounds. A
+// profiling override can change its 2D packing within the compiled limits.
+MTL::Size MDRaytracingPipeline::resolve_trace_threads(const String &p_override, MTL::Size p_reflected, MTL::Size p_max_dimensions, NS::UInteger p_max_threads) {
+	if (p_override.is_empty() || p_reflected.depth != 1) {
+		return p_reflected;
+	}
+	const Vector<String> parts = p_override.split("x");
+	if (parts.size() != 2) {
+		return p_reflected;
+	}
+
+	// Reject malformed and oversized input before conversion or multiplication.
+	for (const String &part : parts) {
+		if (part.length() > 10 || !part.is_valid_int()) {
+			return p_reflected;
+		}
+	}
+	const int64_t width = parts[0].to_int();
+	const int64_t height = parts[1].to_int();
+	if (width <= 0 || height <= 0 || uint64_t(width) > p_max_dimensions.width || uint64_t(height) > p_max_dimensions.height || uint64_t(width) > p_max_threads / uint64_t(height)) {
+		return p_reflected;
+	}
+	return MTL::Size(width, height, 1);
+}
+
 bool MDRaytracingPipeline::create_compute_lane(MTL::Device *p_device, MTL::Function *p_function, MTL::Size p_local, String *r_error) {
 	state.reset();
 	intersection_function_table.reset();
@@ -182,7 +209,8 @@ bool MDRaytracingPipeline::create_compute_lane(MTL::Device *p_device, MTL::Funct
 	if (!state) {
 		return fail(error != nullptr ? String::utf8(error->localizedDescription()->utf8String()) : String("Unknown Metal compute-pipeline creation error."));
 	}
-	threads_per_threadgroup = p_local;
+	const String override_size = OS::get_singleton()->get_environment("GODOT_MTL_RT_TG");
+	threads_per_threadgroup = resolve_trace_threads(override_size, p_local, p_device->maxThreadsPerThreadgroup(), state->maxTotalThreadsPerThreadgroup());
 
 	// Ray-query kernels step candidates through metal::raytracing::
 	// intersection_query; no intersection-function table is bound. Procedural

@@ -231,3 +231,17 @@ and the last row. The 13-row final dispatch and four readbacks passed.
 These checks establish scheduling and image parity on the tested device.
 Check asynchronous material warmup, history rejection, motion and display
 presentation independently before making frame rate or quality claims.
+
+### Trace dispatch experiments
+
+Leave `GODOT_MTL_RT_TG` unset for comparable runs. An experiment can set
+it to a shape such as `16x8` before pipeline creation. The compute tracer
+uses grid coordinates and tests image bounds. The Metal pipeline accepts
+the override only for 2D kernels when the device supports both dimensions
+and the compiled pipeline supports the total thread count. Invalid values
+retain the reflected shape. Different pipelines can have different limits.
+
+The MetalRT pipeline tests exercise the shape selection with synthetic
+device and pipeline limits, including the exact upper bound, malformed
+input and oversized values. This check makes experimental runs safer.
+It does not change the default launch shape or establish a speedup.

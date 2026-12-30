@@ -1334,6 +1334,7 @@ public:
 	/// function is the engine's re-expressed ray-query compute entry point and
 	/// `p_local` its reflected workgroup size. Ray-query kernels use no
 	/// intersection-function table.
+	static MTL::Size resolve_trace_threads(const String &p_override, MTL::Size p_reflected, MTL::Size p_max_dimensions, NS::UInteger p_max_threads);
 	bool create_compute_lane(MTL::Device *p_device, MTL::Function *p_function, MTL::Size p_local, String *r_error = nullptr);
 
 	bool is_valid() const {
