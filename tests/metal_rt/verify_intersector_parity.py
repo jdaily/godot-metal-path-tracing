@@ -35,6 +35,8 @@ FIXTURES: dict[str, dict[str, Any]] = {
         "kinds": {
             "initial_beauty": (4, 4096),
             "mutated_beauty": (4, 4096),
+            "initial_material_id": (0, 0),
+            "mutated_material_id": (0, 0),
         },
     },
 }
@@ -89,6 +91,7 @@ def verify(artifact_dir: Path, fixture: str) -> int:
             raise VerificationError(f"manifest contract mismatch in {path}: " + "; ".join(mismatches))
         manifests[label] = manifest
 
+    failures: list[str] = []
     comparisons: dict[str, dict[str, Any]] = {}
     for kind, (max_channel_difference, max_differing_pixels) in contract["kinds"].items():
         images: dict[str, bytes] = {}
@@ -110,7 +113,7 @@ def verify(artifact_dir: Path, fixture: str) -> int:
             if actual[offset : offset + 4] != reference[offset : offset + 4]
         )
         if max_difference > max_channel_difference or differing_pixels > max_differing_pixels:
-            raise VerificationError(
+            failures.append(
                 f"forced-query {kind} differs from default: max_difference={max_difference}, "
                 f"pixels={differing_pixels}"
             )
@@ -132,7 +135,8 @@ def verify(artifact_dir: Path, fixture: str) -> int:
 
     metrics = {
         "schema_version": 1,
-        "status": "passed",
+        "status": "failed" if failures else "passed",
+        "failures": failures,
         "fixture": fixture,
         "fixture_revision": contract["revision"],
         "default_lane": "GODOT_MTL_RT_INTERSECTOR=1",
@@ -141,6 +145,8 @@ def verify(artifact_dir: Path, fixture: str) -> int:
     }
     metrics_path = artifact_dir / f"{fixture}_intersector_intersector_parity_metrics.json"
     metrics_path.write_text(json.dumps(metrics, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    if failures:
+        raise VerificationError("; ".join(failures))
     print(f"METAL_RT_INTERSECTOR_INTERSECTOR_PARITY=passed fixture={fixture} captures={len(comparisons)}")
     return 0
 

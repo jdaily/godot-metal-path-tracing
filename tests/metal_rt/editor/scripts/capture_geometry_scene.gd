@@ -1,6 +1,7 @@
 @tool
 extends Node3D
 
+const Capture := preload("res://scripts/capture_editor_scene.gd")
 const FIXTURE_REVISION := "e1-geometry-v1"
 const CAPTURE_SIZE := Vector2i(64, 64)
 const INITIAL_BEAUTY_FRAME := 120
@@ -49,6 +50,12 @@ func _ready() -> void:
 		OS.get_environment("GODOT_MRT_EDITOR_CAPTURE") == "1"
 		and OS.get_environment("GODOT_MRT_FIXTURE") == "e1_geometry"
 	)
+	# The forced traversal A/B must not inherit the editor's dock size,
+	# overlays or temporal upscale history. Keep ordinary editor tests intact.
+	if capture_enabled and OS.get_environment("GODOT_MTL_RT_INTERSECTOR") in ["0", "1"]:
+		capture_camera = Capture.make_capture_camera(self, capture_viewport, CAPTURE_SIZE)
+		capture_viewport = capture_camera.get_viewport()
+		_configure_capture_camera()
 	artifact_dir = OS.get_environment("GODOT_MRT_ARTIFACT_DIR")
 	capture_label = OS.get_environment("GODOT_MRT_CAPTURE_LABEL")
 	if capture_label.is_empty():

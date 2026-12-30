@@ -79,3 +79,26 @@ python3 benchmark/trace_counters.py run.log --frames 138 --warmup 90 --guides
 Omit `--guides` for the raw tracer. The reader checks for adjacent slot
 pairs, complete coverage and one size. Do not feed it a multi-view run or
 a log spanning configuration switches.
+
+### Verify opaque traversal before timing it
+
+Run the controlled comparison from the repository root on an arm64 Mac.
+
+```sh
+python3 tests/metal_rt/run_mac_rt_tests.py --stage caps --stage intersector-parity \
+    --binary "$PWD/bin/godot.macos.editor.arm64" --artifact-dir "$PWD/bin/rt-parity"
+```
+
+Use a new artifact directory for each run. The two forced editor invocations
+per fixture each use a temporary project without an editor cache. Their
+logs must show native injection in one and eligibility only in the other.
+Both can print "applied" during shader analysis. That word alone cannot
+distinguish the two compiled paths. The comparison samples the fixture at
+64 × 64 in a fixed viewport with bilinear scaling. This isolates the probes
+from editor layout, overlays and temporal reconstruction. Keep the original
+pixel tolerances and inspect the difference images and hashes.
+
+The fixtures check geometry and material mutations. They cannot prove which
+rays enter the opaque branch in a mixed production scene. Use a separate
+run without validation to measure that scene. Record all overrides, chip,
+build, internal resolution and presentation state with the result.

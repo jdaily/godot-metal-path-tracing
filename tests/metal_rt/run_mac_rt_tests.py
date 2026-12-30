@@ -12,7 +12,9 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
@@ -578,6 +580,7 @@ def make_commands(
         parity_environment = {
             **METAL_VALIDATION_ENVIRONMENT,
             "GODOT_MRT_EDITOR_CAPTURE": "1",
+            "GODOT_MRT_FIXED_SAMPLE": "1",
             # The parity contract isolates the traversal-lane variable
             # (intersector versus forced query). BLAS compaction swaps in a
             # differently laid out BVH at a GPU-timing-dependent frame, which
@@ -631,7 +634,10 @@ def make_commands(
                     "GODOT_MRT_CAPTURE_LABEL": "cold",
                     "GODOT_MTL_RT_INTERSECTOR": "1",
                 },
-                required_log_patterns=geometry_markers,
+                required_log_patterns=(
+                    *geometry_markers,
+                    "opaque_triangles native lane injected",
+                ),
                 forbidden_log_patterns=METAL_VALIDATION_FORBIDDEN_PATTERNS,
             ),
             command_record(
@@ -648,6 +654,7 @@ def make_commands(
                 required_log_patterns=(
                     *geometry_markers,
                     "intersector fast path disabled by GODOT_MTL_RT_INTERSECTOR=0",
+                    "opaque_triangles native lane eligible (probe only)",
                 ),
                 forbidden_log_patterns=METAL_VALIDATION_FORBIDDEN_PATTERNS,
             ),
@@ -669,7 +676,10 @@ def make_commands(
                     "GODOT_MRT_CAPTURE_LABEL": "cold",
                     "GODOT_MTL_RT_INTERSECTOR": "1",
                 },
-                required_log_patterns=material_markers,
+                required_log_patterns=(
+                    *material_markers,
+                    "opaque_triangles native lane injected",
+                ),
                 forbidden_log_patterns=METAL_VALIDATION_FORBIDDEN_PATTERNS,
             ),
             command_record(
@@ -686,6 +696,7 @@ def make_commands(
                 required_log_patterns=(
                     *material_markers,
                     "intersector fast path disabled by GODOT_MTL_RT_INTERSECTOR=0",
+                    "opaque_triangles native lane eligible (probe only)",
                 ),
                 forbidden_log_patterns=METAL_VALIDATION_FORBIDDEN_PATTERNS,
             ),
@@ -851,7 +862,16 @@ def run_command(command: dict[str, Any], index: int, artifact_dir: Path, dry_run
     log_path = artifact_dir / f"{index:02d}-{command['name']}.log"
     command["log"] = log_path.name
     started = time.monotonic()
-    with log_path.open("w", encoding="utf-8", newline="\n") as log:
+    with log_path.open("w", encoding="utf-8", newline="\n") as log, ExitStack() as resources:
+        # Traversal markers are emitted by the shader compiler. Give each
+        # forced lane its own cold editor cache, leaving the working editor
+        # and its open tabs untouched even if the test fails.
+        invocation = list(command["command"])
+        if "GODOT_MTL_RT_INTERSECTOR" in command["environment"] and "--editor" in invocation:
+            directory = resources.enter_context(tempfile.TemporaryDirectory(prefix="metal-rt-"))
+            project = Path(directory) / "editor"
+            shutil.copytree(EDITOR_SCENE_PROJECT, project, ignore=shutil.ignore_patterns(".godot"))
+            invocation[invocation.index("--path") + 1] = str(project)
         # Tests that produce image evidence (for example the PATH_TRACER controlled
         # scene) write it into the stage artifact directory via this variable.
         command_env = {
@@ -860,7 +880,7 @@ def run_command(command: dict[str, Any], index: int, artifact_dir: Path, dry_run
             **command["environment"],
         }
         process = subprocess.Popen(
-            command["command"],
+            invocation,
             cwd=REPO_ROOT,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,

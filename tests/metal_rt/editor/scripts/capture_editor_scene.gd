@@ -33,6 +33,20 @@ var presentation_original_window_size := Vector2i.ZERO
 var presentation_secondary_viewport: SubViewport
 
 
+# Pixel probes are specified in the fixture's frame. Editor dock dimensions,
+# overlays and the project default temporal jitter must not move those probes.
+static func make_capture_camera(host: Node, source: Viewport, size_px: Vector2i) -> Camera3D:
+	var view := SubViewport.new()
+	view.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
+	view.size = size_px
+	view.world_3d = source.world_3d
+	view.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	host.add_child(view)
+	var lens := Camera3D.new()
+	view.add_child(lens)
+	return lens
+
+
 func _ready() -> void:
 	if (
 		Engine.is_editor_hint()
