@@ -30,6 +30,8 @@
 
 #VERSION_DEFINES
 
+#ifdef MODE_TAA_RESOLVE
+
 // Based on Spartan Engine's TAA implementation (without TAA upscale).
 // <https://github.com/PanosK92/SpartanEngine/blob/a8338d0609b85dc32f3732a5c27fb4463816a3b9/Data/shaders/temporal_antialiasing.hlsl>
 
@@ -383,3 +385,35 @@ void main() {
 	vec3 result = temporal_antialiasing(pos_group_top_left, pos_group, pos_screen, uv, history_buffer);
 	imageStore(output_buffer, ivec2(gl_GlobalInvocationID.xy), vec4(result, 1.0));
 }
+
+#endif // MODE_TAA_RESOLVE
+
+#ifdef MODE_TAA_STORE
+
+// A separate dispatch keeps the old images readable across all resolve
+// workgroups. Color and velocity history both use the internal resolution.
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(rgba16f, set = 0, binding = 0) uniform restrict readonly image2D source_color;
+layout(rg16f, set = 0, binding = 1) uniform restrict readonly image2D source_velocity;
+layout(rgba16f, set = 0, binding = 2) uniform restrict writeonly image2D history_color;
+layout(rg16f, set = 0, binding = 3) uniform restrict writeonly image2D history_velocity;
+#ifndef INITIALIZE_HISTORY
+layout(rgba16f, set = 0, binding = 4) uniform restrict writeonly image2D output_color;
+#endif
+
+void main() {
+	ivec2 pos = ivec2(gl_GlobalInvocationID.xy);
+	if (any(greaterThanEqual(pos, imageSize(source_color)))) {
+		return;
+	}
+
+	vec4 color = imageLoad(source_color, pos);
+	imageStore(history_color, pos, color);
+	imageStore(history_velocity, pos, imageLoad(source_velocity, pos));
+#ifndef INITIALIZE_HISTORY
+	imageStore(output_color, pos, color);
+#endif
+}
+
+#endif // MODE_TAA_STORE
