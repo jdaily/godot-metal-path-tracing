@@ -1330,11 +1330,13 @@ public:
 	/// Encodes a 2D image dispatch. Each output pixel is four bytes (RGBA8).
 	bool encode_trace_one_ray(MTL::ComputeCommandEncoder *p_encoder, MTL::AccelerationStructure *p_tlas, MTL::Buffer *p_output_buffer, uint32_t p_width, uint32_t p_height) const;
 
+	static MTL::Size resolve_trace_threads(const String &p_override, MTL::Size p_reflected, MTL::Size p_max_dimensions, NS::UInteger p_max_threads);
+	static NS::UInteger trace_thread_limit(const String &p_limit, MTL::Size p_local, NS::UInteger p_max_threads);
+
 	/// Creates the compute pipeline state for a PATH_TRACER compute-lane kernel. The
 	/// function is the engine's re-expressed ray-query compute entry point and
 	/// `p_local` its reflected workgroup size. Ray-query kernels use no
 	/// intersection-function table.
-	static MTL::Size resolve_trace_threads(const String &p_override, MTL::Size p_reflected, MTL::Size p_max_dimensions, NS::UInteger p_max_threads);
 	bool create_compute_lane(MTL::Device *p_device, MTL::Function *p_function, MTL::Size p_local, String *r_error = nullptr);
 
 	bool is_valid() const {

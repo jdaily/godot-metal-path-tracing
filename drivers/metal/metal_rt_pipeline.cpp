@@ -176,6 +176,20 @@ MTL::Size MDRaytracingPipeline::resolve_trace_threads(const String &p_override, 
 	return MTL::Size(width, height, 1);
 }
 
+// The compiler can trade register usage against the maximum permitted group
+// size. This optional ceiling is independent of the actual dispatch geometry.
+// A profiling override of that geometry takes precedence over this experiment.
+NS::UInteger MDRaytracingPipeline::trace_thread_limit(const String &p_limit, MTL::Size p_local, NS::UInteger p_max_threads) {
+	if (p_limit.is_empty() || p_limit.length() > 10 || !p_limit.is_valid_int() || p_local.depth != 1 || !p_local.width || !p_local.height) {
+		return 0;
+	}
+	const int64_t limit = p_limit.to_int();
+	if (limit <= 0 || uint64_t(limit) > p_max_threads || p_local.width > uint64_t(limit) / p_local.height) {
+		return 0;
+	}
+	return NS::UInteger(limit);
+}
+
 bool MDRaytracingPipeline::create_compute_lane(MTL::Device *p_device, MTL::Function *p_function, MTL::Size p_local, String *r_error) {
 	state.reset();
 	intersection_function_table.reset();
@@ -204,12 +218,34 @@ bool MDRaytracingPipeline::create_compute_lane(MTL::Device *p_device, MTL::Funct
 		return fail("The Metal compute-lane workgroup size must be non-zero in every dimension.");
 	}
 
+	const String override_size = OS::get_singleton()->get_environment("GODOT_MTL_RT_TG");
+	const NS::UInteger limit = override_size.is_empty() ? trace_thread_limit(OS::get_singleton()->get_environment("GODOT_MTL_RT_MAX_THREADS"), p_local, p_device->maxThreadsPerThreadgroup().width) : 0;
 	NS::Error *error = nullptr;
-	state = NS::TransferPtr(p_device->newComputePipelineState(p_function, &error));
+	if (limit) {
+		NS::SharedPtr<MTL::ComputePipelineDescriptor> desc = NS::TransferPtr(MTL::ComputePipelineDescriptor::alloc()->init());
+		desc->setComputeFunction(p_function);
+		desc->setMaxTotalThreadsPerThreadgroup(limit);
+		// trace_rays dispatches whole groups, including at strip boundaries.
+		// Verify the SIMD promise against the compiled state before using it.
+		desc->setThreadGroupSizeIsMultipleOfThreadExecutionWidth(true);
+		state = NS::TransferPtr(p_device->newComputePipelineState(desc.get(), MTL::PipelineOptionNone, nullptr, &error));
+		const NS::UInteger threads = p_local.width * p_local.height;
+		if (state && (!state->threadExecutionWidth() || threads % state->threadExecutionWidth() != 0 || threads > state->maxTotalThreadsPerThreadgroup())) {
+			state.reset();
+		}
+		if (state) {
+			print_verbose(vformat("Metal RT: compiled thread limit %d, dispatch %d x %d", state->maxTotalThreadsPerThreadgroup(), p_local.width, p_local.height));
+		} else {
+			print_verbose("Metal RT: falling back to the default compute pipeline.");
+		}
+	}
+	if (!state) {
+		error = nullptr;
+		state = NS::TransferPtr(p_device->newComputePipelineState(p_function, &error));
+	}
 	if (!state) {
 		return fail(error != nullptr ? String::utf8(error->localizedDescription()->utf8String()) : String("Unknown Metal compute-pipeline creation error."));
 	}
-	const String override_size = OS::get_singleton()->get_environment("GODOT_MTL_RT_TG");
 	threads_per_threadgroup = resolve_trace_threads(override_size, p_local, p_device->maxThreadsPerThreadgroup(), state->maxTotalThreadsPerThreadgroup());
 
 	// Ray-query kernels step candidates through metal::raytracing::

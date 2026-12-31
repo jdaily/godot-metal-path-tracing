@@ -59,6 +59,17 @@ TEST_CASE("[MetalRT] Trace threadgroups respect device and compiled pipeline lim
 	CHECK(volume.depth == 2);
 }
 
+TEST_CASE("[MetalRT] Optional pipeline ceiling must fit the reflected trace group") {
+	const MTL::Size local(8, 8, 1);
+	CHECK(MDRaytracingPipeline::trace_thread_limit("64", local, 512) == 64);
+	CHECK(MDRaytracingPipeline::trace_thread_limit("512", local, 512) == 512);
+	for (const char *invalid : { "", "0", "-1", "63", "8x8", "513", "18446744073709551616" }) {
+		CHECK(MDRaytracingPipeline::trace_thread_limit(invalid, local, 512) == 0);
+	}
+	CHECK(MDRaytracingPipeline::trace_thread_limit("256", MTL::Size(8, 0, 1), 512) == 0);
+	CHECK(MDRaytracingPipeline::trace_thread_limit("256", MTL::Size(8, 8, 2), 512) == 0);
+}
+
 struct SyntheticGroups {
 	LocalVector<RDD::PipelineShader> shaders;
 	LocalVector<uint32_t> raygen_indices;

@@ -357,3 +357,28 @@ The M2 Pro check of `wavefront-full` passed all ten comparisons with both
 synchronization modes. One pixel of the initial material colour differed by
 one channel level. The geometry and material IDs matched exactly. Also test
 the unvalidated kernel before adopting any new compiler settings.
+
+### Profile the Metal compute compiler separately from dispatch size
+
+`GODOT_MTL_RT_MAX_THREADS` opts into a Metal compute pipeline descriptor
+for the ray tracer. It sets the maximum number of threads per group that
+the compiler should accommodate. The descriptor also promises whole SIMD
+groups. Check the reflected group against the compiled width and capacity
+before use. An incompatible result or a failed compilation falls back to
+the ordinary pipeline. A `GODOT_MTL_RT_TG` dispatch override bypasses this
+experiment. Leaving both variables unset preserves the device defaults.
+
+For each restart, record the requested and compiled limits, actual dispatch
+size and traversal strategy. Check the verbose log for
+`Metal RT: compiled thread limit`. Compare against an unset control using
+the same occupied view. Follow the split timestamp procedure above and
+then repeat without profiling. Run the image tests with Metal validation,
+then check raw colours again without validation.
+
+On the M2 Pro at 1920 × 1080, one sample and two continuations, the
+unpartitioned query control spanned 2,661 and 2,699 ms in two editor
+runs. A 512 limit with the original 8 × 8 groups measured 2,468 ms.
+A separate interleaved sweep with partitioned traversal favoured 1024.
+The setting applies to pipeline compilation. The same number can help
+one shader and slow another. Those timings do not predict the result
+on hardware traversal devices. The Metal CPU suite passed 44 cases.
