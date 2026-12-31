@@ -31,6 +31,11 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 // tables, bindless textures, samplers, and output resources across both routes.
 layout(set = 0, binding = 0, rgba16f) uniform image2D image;
 layout(set = 0, binding = 1) uniform accelerationStructureEXT tlas;
+#ifdef WAVEFRONT_MODE
+// Only the query-only mask may use the subset. The ordinary query lane
+// still needs every instance, including when the Metal fast path falls back.
+layout(set = 0, binding = 35) uniform accelerationStructureEXT cutout_scene;
+#endif
 
 layout(set = 0, binding = 3, std430) readonly buffer GeometryBuffer {
 	GeometryData geometries[];
@@ -365,8 +370,16 @@ bool trace_material_query(vec3 origin, vec3 direction, float max_distance, out C
 	procedural_hit.t = max_distance;
 	procedural_hit.valid = false;
 	rayQueryEXT rt_query;
-	rayQueryInitializeEXT(rt_query, tlas, RT_TRAVERSAL_FLAGS,
-			instance_mask, origin, 0.001, direction, max_distance);
+#ifdef WAVEFRONT_MODE
+	if (instance_mask == RT_INSTANCE_MASK_QUERY) {
+		rayQueryInitializeEXT(rt_query, cutout_scene, RT_TRAVERSAL_FLAGS,
+				instance_mask, origin, 0.001, direction, max_distance);
+	} else
+#endif
+	{
+		rayQueryInitializeEXT(rt_query, tlas, RT_TRAVERSAL_FLAGS,
+				instance_mask, origin, 0.001, direction, max_distance);
+	}
 	while (rayQueryProceedEXT(rt_query)) {
 		uint candidate_type = rayQueryGetIntersectionTypeEXT(rt_query, false);
 		if (candidate_type == gl_RayQueryCandidateIntersectionTriangleEXT) {
@@ -410,8 +423,16 @@ bool trace_shadow_blocked_query(vec3 origin, vec3 direction, float max_distance,
 		traversal_flags |= gl_RayFlagsOpaqueEXT;
 	}
 	rayQueryEXT shadow_query;
-	rayQueryInitializeEXT(shadow_query, tlas, traversal_flags,
-			instance_mask, origin, 0.001, direction, max_distance);
+#ifdef WAVEFRONT_MODE
+	if (instance_mask == RT_INSTANCE_MASK_QUERY) {
+		rayQueryInitializeEXT(shadow_query, cutout_scene, traversal_flags,
+				instance_mask, origin, 0.001, direction, max_distance);
+	} else
+#endif
+	{
+		rayQueryInitializeEXT(shadow_query, tlas, traversal_flags,
+				instance_mask, origin, 0.001, direction, max_distance);
+	}
 	while (rayQueryProceedEXT(shadow_query)) {
 		uint candidate_type = rayQueryGetIntersectionTypeEXT(shadow_query, false);
 		if (candidate_type == gl_RayQueryCandidateIntersectionTriangleEXT) {

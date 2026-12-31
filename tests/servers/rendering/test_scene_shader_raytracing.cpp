@@ -141,6 +141,28 @@ TEST_CASE("[MetalRT] SCENE_GEOMETRY partitions native opaque and query traversal
 	CHECK((RT_INSTANCE_MASK_OPAQUE_TRIANGLE | RT_INSTANCE_MASK_QUERY) == RT_INSTANCE_MASK_ALL);
 }
 
+TEST_CASE("[MetalRT] A query TLAS retains the original scene indices and masks") {
+	using namespace RendererSceneRenderImplementation;
+	LocalVector<RD::AccelerationStructureInstance> instances;
+	CHECK(rt_query_instances(instances).is_empty());
+	instances.resize(4);
+	instances[0].mask = RT_INSTANCE_MASK_OPAQUE_TRIANGLE;
+	instances[1].mask = RT_INSTANCE_MASK_QUERY;
+	instances[1].id = 27;
+	instances[1].transform.origin = Vector3(1, 2, 3);
+	instances[2].mask = 0;
+	instances[3].mask = RT_INSTANCE_MASK_ALL;
+	instances[3].id = 82;
+	const auto query = rt_query_instances(instances);
+	REQUIRE(query.size() == 2);
+	CHECK(query[0].id == 27);
+	CHECK(query[0].transform.origin == Vector3(1, 2, 3));
+	CHECK(query[0].mask == RT_INSTANCE_MASK_QUERY);
+	CHECK(query[1].id == 82);
+	CHECK(query[1].mask == RT_INSTANCE_MASK_ALL);
+	CHECK(instances.size() == 4);
+}
+
 TEST_CASE("[MetalRT] Wavefront scratch covers a partial strip within the viewport budget") {
 	using State = RendererSceneRenderImplementation::RTViewportState;
 	CHECK(State::wavefront_rows(Size2i(0, 720)) == 0);

@@ -115,6 +115,34 @@ RTViewportState *RenderRaytracing::_get_viewport_state(const RenderDataRD *p_ren
 	return (it != viewport_states.end()) ? it->value : nullptr;
 }
 
+RID RTViewportState::get_query_tlas() {
+	if (query_ready) {
+		return query_tlas;
+	}
+	const LocalVector<RD::AccelerationStructureInstance> query = rt_query_instances(tlas_built_instances);
+	if (query.is_empty() || query.size() == tlas_built_instances.size()) {
+		return tlas;
+	}
+
+	RD *rd = RD::get_singleton();
+	if (!query_tlas.is_valid() || query_capacity < query.size()) {
+		if (query_tlas.is_valid()) {
+			rd->free_rid(query_tlas);
+		}
+		query_capacity = rt_tlas_growth_capacity(query.size(), rd->limit_get(RD::LIMIT_MAX_ACCELERATION_STRUCTURE_INSTANCES));
+		query_tlas = rd->tlas_create(query_capacity, RD::ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT);
+		if (!query_tlas.is_valid()) {
+			return tlas;
+		}
+		rd->set_resource_name(query_tlas, "RT Query TLAS");
+	}
+	if (rd->tlas_build(query_tlas, query) != OK) {
+		return tlas;
+	}
+	query_ready = true;
+	return query_tlas;
+}
+
 bool RTViewportState::prepare_wavefront_paths(Size2i p_size) {
 	// wavefront_rows bounds the product to WAVEFRONT_BUDGET.
 	const uint32_t bytes = WAVEFRONT_STRIDE * p_size.x * wavefront_rows(p_size);
@@ -149,6 +177,9 @@ void RenderRaytracing::_free_viewport_state_internal(RTViewportState *p_state) {
 	}
 	if (p_state->tlas.is_valid()) {
 		RD::get_singleton()->free_rid(p_state->tlas);
+	}
+	if (p_state->query_tlas.is_valid()) {
+		RD::get_singleton()->free_rid(p_state->query_tlas);
 	}
 	if (p_state->geometry_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(p_state->geometry_buffer);
@@ -2112,6 +2143,8 @@ void RenderRaytracing::build_acceleration_structures(RTViewportState *p_state, c
 		return;
 	}
 
+	// This also covers dirty or refitted BLAS with unchanged instance data.
+	p_state->query_ready = false;
 	if (RD::get_singleton()->tlas_build(p_state->tlas, instances) != OK) {
 		p_state->tlas_built = false;
 		p_state->tlas_built_instances.clear();
@@ -3711,6 +3744,24 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
 		u.append_id(p_state->wavefront_paths);
 		uniforms.push_back(u);
+
+		// Only a mixed intersector issues query-only rays. The same binding
+		// accepts the complete scene because the shader retains the mask.
+		static const bool separate_queries = OS::get_singleton()->get_environment("GODOT_MTL_RT_QUERY_TLAS") == "1";
+		const bool mixed = p_rt_flags & SceneShaderRaytracing::RT_FLAG_MIXED_ALPHA;
+		const RID query_tlas = separate_queries && mixed && p_state->tlas_built ? p_state->get_query_tlas() : p_state->tlas;
+		RD::Uniform query;
+		query.binding = 35;
+		query.uniform_type = RD::UNIFORM_TYPE_ACCELERATION_STRUCTURE;
+		query.append_id(query_tlas);
+		uniforms.push_back(query);
+#ifdef DEBUG_ENABLED
+		static bool reported_query_tlas = false;
+		if (!reported_query_tlas && query_tlas != p_state->tlas) {
+			print_verbose("METAL_RT_QUERY_TLAS=active");
+			reported_query_tlas = true;
+		}
+#endif
 	}
 
 	RID shader_rd = shader ? shader->get_pipeline_shader_rd(p_rt_flags) : RID();

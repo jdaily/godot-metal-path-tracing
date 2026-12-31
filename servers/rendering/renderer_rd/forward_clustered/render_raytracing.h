@@ -240,6 +240,18 @@ _FORCE_INLINE_ uint8_t rt_instance_traversal_mask(uint32_t p_instance_flags, uin
 	return opaque_triangle ? RT_INSTANCE_MASK_OPAQUE_TRIANGLE : RT_INSTANCE_MASK_QUERY;
 }
 
+// Keep original custom indices. A compacted table index would address a
+// different material, transform and geometry in the full scene buffers.
+inline LocalVector<RD::AccelerationStructureInstance> rt_query_instances(const LocalVector<RD::AccelerationStructureInstance> &p_instances) {
+	LocalVector<RD::AccelerationStructureInstance> query;
+	for (const RD::AccelerationStructureInstance &instance : p_instances) {
+		if (instance.mask & RT_INSTANCE_MASK_QUERY) {
+			query.push_back(instance);
+		}
+	}
+	return query;
+}
+
 enum class RTProceduralBoundsSource : uint8_t {
 	EXPLICIT,
 	FALLBACK,
@@ -441,6 +453,13 @@ struct RTMaterialCacheEntry {
 /// from `RenderBufferDataForwardClustered::free_data()`.
 struct RTViewportState {
 	RID tlas;
+	// Optional subset for masked queries. The complete TLAS remains available
+	// to the intersector, unsplit shaders and failed allocation fallback.
+	RID query_tlas;
+	uint32_t query_capacity = 0;
+	bool query_ready = false;
+	RID get_query_tlas();
+
 	uint32_t tlas_max_instances = 0;
 
 	// Instance array of the last committed tlas_build. A camera-only change

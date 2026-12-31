@@ -382,3 +382,41 @@ A separate interleaved sweep with partitioned traversal favoured 1024.
 The setting applies to pipeline compilation. The same number can help
 one shader and slow another. Those timings do not predict the result
 on hardware traversal devices. The Metal CPU suite passed 44 cases.
+
+### Smaller search for masked triangles in split traversal
+
+With `GODOT_MTL_RT_WAVEFRONT=1` and `GODOT_MTL_RT_INTERSECTOR=1`,
+set `GODOT_MTL_RT_QUERY_TLAS=1` to test a second top-level acceleration
+structure (TLAS) on a mixed scene. Leave it unset or use `0` for the
+single-tree control. Hold the thread limit and actual group size fixed.
+
+The complete scene stays at binding 1. The first search finds the closest
+opaque hit. The second tests candidate triangles up to that distance.
+For shadows it only runs if no opaque blocker was found. Masking the
+opaque entries still left their bounds in the search tree on the software
+path. Binding 35 lets just the query-only searches traverse a smaller
+tree. Both searches retain their masks. The ordinary query, including
+shader fallback, still sees the complete scene. No ray length, material
+test, sample count or bounce count changes.
+
+The subset copies the original descriptors including their custom IDs.
+It shares the bottom-level geometry and is rebuilt lazily after the full
+tree changes, including a refit that changes bounds. Both trees belong
+to the viewport. Allocation or build failure binds the full tree again.
+The extra build, descriptor upload and memory cost can outweigh savings
+on other devices or content. The optimization defaults off.
+
+Check the verbose editor marker `METAL_RT_QUERY_TLAS=active` on mixed
+content alongside the native lane injection and split schedule markers.
+The first marker confirms subset construction. Injection is necessary
+for the shader to issue query-only rays. Repeat the `wavefront-full`
+comparison above with the subset enabled under both synchronization
+modes. Check exact geometry and material IDs, colour error and cutout
+shadows, then compare the first and second continuation timestamps and
+the whole frame on occupied scenes with the option off and on.
+
+The M2 Pro comparison at one sample with the 1024 compiler limit and
+8 × 8 dispatch passed all six geometry and four material image checks
+under each synchronization mode. All ten comparisons were pixel-exact
+in both runs. The CPU suite passed 45 cases and 512 assertions. These
+fixture results do not measure presentation or moving-scene convergence.
