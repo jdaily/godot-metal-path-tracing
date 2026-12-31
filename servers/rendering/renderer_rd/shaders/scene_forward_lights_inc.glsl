@@ -485,6 +485,14 @@ void light_process_omni(uint idx, vec3 vertex, hvec3 eye_vec, hvec3 normal, vec3
 	// Omni light attenuation.
 	vec3 light_rel_vec = omni_lights.data[idx].position - vertex;
 	float light_length = length(light_rel_vec);
+#ifndef LIGHT_CODE_USED
+	// A cluster can extend beyond the light. Skip the projector and lighting
+	// only for the built-in response. Custom light() can ignore attenuation.
+	if (light_length * omni_lights.data[idx].inv_radius >= 1.0) {
+		return;
+	}
+#endif
+
 	half omni_attenuation = get_omni_attenuation(light_length, omni_lights.data[idx].inv_radius, omni_lights.data[idx].attenuation);
 
 	// Compute size.
@@ -787,11 +795,25 @@ void light_process_spot(uint idx, vec3 vertex, hvec3 eye_vec, hvec3 normal, vec3
 	// Spot light attenuation.
 	vec3 light_rel_vec = spot_lights.data[idx].position - vertex;
 	float light_length = length(light_rel_vec);
+#ifndef LIGHT_CODE_USED
+	// A cluster can extend beyond the light. Skip the projector and lighting
+	// only for the built-in response. Custom light() can ignore attenuation.
+	if (light_length * spot_lights.data[idx].inv_radius >= 1.0) {
+		return;
+	}
+#endif
+
 	hvec3 light_rel_vec_norm = hvec3(light_rel_vec / light_length);
 	half spot_attenuation = get_omni_attenuation(light_length, spot_lights.data[idx].inv_radius, spot_lights.data[idx].attenuation);
 	vec3 spot_dir = spot_lights.data[idx].direction;
 	float cone_angle = spot_lights.data[idx].cone_angle;
 	float scos = max(dot(-vec3(light_rel_vec_norm), spot_dir), cone_angle);
+#ifndef LIGHT_CODE_USED
+	// The clamped cosine gives a unit rim and zero attenuation here.
+	if (scos == cone_angle) {
+		return;
+	}
+#endif
 
 	// This conversion to a highp float is crucial to prevent light leaking due to precision errors.
 	float spot_rim = max(1e-4, (1.0 - scos) / (1.0 - cone_angle));
