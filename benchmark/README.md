@@ -80,6 +80,31 @@ Omit `--guides` for the raw tracer. The reader checks for adjacent slot
 pairs, complete coverage and one size. Do not feed it a multi-view run or
 a log spanning configuration switches.
 
+### Time the split compute path
+
+The wavefront path has a trace and shade dispatch for each bounce.
+When guides are enabled they run immediately after primary traversal.
+The sequence repeats for every horizontal strip. Slot numbers restart at
+command buffer boundaries. Use the same counter setup as above with
+`GODOT_MTL_RT_WAVEFRONT=1`, one sample and verbose logging.
+
+For a single 1080-line view with two continuation bounces and guides,
+the following example expects 19 complete draws and skips the first 9.
+Check that shader compilation has finished before the measured range.
+
+```sh
+python3 benchmark/trace_counters.py run.log --frames 19 --warmup 9 \
+    --wavefront-bounces 2 --height 1080 --guides
+```
+
+Use the internal image height. The reader checks for active wavefront
+dispatch, distinct GPU starts, consistent strip dimensions and a full
+sequence of encoders. It adds durations across strips within each draw
+before computing the median and p95. These times describe GPU work.
+Measure elapsed frame intervals and presentation in a separate run with
+counters disabled. The stage names assume the dispatch order in
+`render_forward_clustered_pt.cpp` and one encoder per dispatch.
+
 ### Verify opaque traversal before timing it
 
 Run the controlled comparison from the repository root on an arm64 Mac.
