@@ -1754,7 +1754,7 @@ void MDCommandBuffer::_segment_trace_work() {
 	if (sync_mode != RDM::SyncMode::HazardTracking || trace_segments.size() >= 16) {
 		return;
 	}
-	static const bool enabled = OS::get_singleton()->get_environment("GODOT_MTL_RT_WAVEFRONT") == "1" &&
+	static const bool enabled = OS::get_singleton()->get_environment("GODOT_MTL_RT_WAVEFRONT") != "0" &&
 			OS::get_singleton()->get_environment("GODOT_MTL_RT_SEGMENTS") != "0";
 	if (!enabled) {
 		return;

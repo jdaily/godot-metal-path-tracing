@@ -2460,7 +2460,7 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		}
 #endif
 		wavefront_enabled = RD::get_singleton()->get_device_api_name() == "Metal" &&
-				OS::get_singleton()->get_environment("GODOT_MTL_RT_WAVEFRONT") == "1";
+				OS::get_singleton()->get_environment("GODOT_MTL_RT_WAVEFRONT") != "0";
 		if (wavefront_enabled) {
 			compute_modes.push_back("\n#define WAVEFRONT_MODE\n");
 			compute_modes.push_back("\n#define DENOISER_GUIDES_ENABLED\n#define GUIDE_PASS_MODE\n#define WAVEFRONT_MODE\n");

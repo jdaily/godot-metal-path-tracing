@@ -227,9 +227,9 @@ This test measures resource lifetime. It establishes no speedup.
 
 ### Split Metal compute queries by bounce
 
-Set `GODOT_MTL_RT_WAVEFRONT=1` before launch to opt into one-sample
-triangle scenes on the Metal compute route. Leave it unset for the
-existing schedule. Procedural geometry and multisampling retain that
+The Metal compute route defaults to split traversal for one-sample
+triangle scenes. Set `GODOT_MTL_RT_WAVEFRONT=0` for the original schedule.
+Procedural geometry and multisampling retain that
 schedule. Use `--verbose` to confirm `METAL_RT_WAVEFRONT=active`.
 
 Trace and shade have separate dispatches and share a shader generation.
@@ -366,11 +366,12 @@ the compiler should accommodate. The descriptor also promises whole SIMD
 groups. Check the reflected group against the compiled width and capacity
 before use. An incompatible result or a failed compilation falls back to
 the ordinary pipeline. A `GODOT_MTL_RT_TG` dispatch override bypasses this
-experiment. Leaving both variables unset preserves the device defaults.
+experiment. On macOS the default ceiling is 1024 for Apple GPUs that
+support Apple7 but lack Apple9. Other devices retain the driver limit.
 
 For each restart, record the requested and compiled limits, actual dispatch
 size and traversal strategy. Check the verbose log for
-`Metal RT: compiled thread limit`. Compare against an unset control using
+`Metal RT: compiled thread limit`. Compare against a `0` control using
 the same occupied view. Follow the split timestamp procedure above and
 then repeat without profiling. Run the image tests with Metal validation,
 then check raw colours again without validation.
@@ -385,10 +386,11 @@ on hardware traversal devices. The Metal CPU suite passed 44 cases.
 
 ### Smaller search for masked triangles in split traversal
 
-With `GODOT_MTL_RT_WAVEFRONT=1` and `GODOT_MTL_RT_INTERSECTOR=1`,
-set `GODOT_MTL_RT_QUERY_TLAS=1` to test a second top-level acceleration
-structure (TLAS) on a mixed scene. Leave it unset or use `0` for the
-single-tree control. Hold the thread limit and actual group size fixed.
+On macOS the compute lane defaults to native opaque intersection. Mixed
+split scenes use a second top-level acceleration structure (TLAS) for
+cutouts. Set `GODOT_MTL_RT_QUERY_TLAS=0` for the single-tree control or
+`GODOT_MTL_RT_INTERSECTOR=0` for ordinary queries on the full scene.
+Hold the thread limit and actual group size fixed.
 
 The complete scene stays at binding 1. The first search finds the closest
 opaque hit. The second tests candidate triangles up to that distance.
@@ -404,9 +406,9 @@ It shares the bottom-level geometry and is rebuilt lazily after the full
 tree changes, including a refit that changes bounds. Both trees belong
 to the viewport. Allocation or build failure binds the full tree again.
 The extra build, descriptor upload and memory cost can outweigh savings
-on other devices or content. The optimization defaults off.
+on other devices or content.
 
-Check the verbose editor marker `METAL_RT_QUERY_TLAS=active` on mixed
+Check the verbose marker `METAL_RT_QUERY_TLAS=active` on mixed
 content alongside the native lane injection and split schedule markers.
 The first marker confirms subset construction. Injection is necessary
 for the shader to issue query-only rays. Repeat the `wavefront-full`

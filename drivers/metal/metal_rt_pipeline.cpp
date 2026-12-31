@@ -219,7 +219,15 @@ bool MDRaytracingPipeline::create_compute_lane(MTL::Device *p_device, MTL::Funct
 	}
 
 	const String override_size = OS::get_singleton()->get_environment("GODOT_MTL_RT_TG");
-	const NS::UInteger limit = override_size.is_empty() ? trace_thread_limit(OS::get_singleton()->get_environment("GODOT_MTL_RT_MAX_THREADS"), p_local, p_device->maxThreadsPerThreadgroup().width) : 0;
+	String thread_limit = OS::get_singleton()->get_environment("GODOT_MTL_RT_MAX_THREADS");
+#ifdef MACOS_ENABLED
+	// Software traversal on Apple GPUs benefits from the larger compiler
+	// ceiling. Keep the driver default on hardware RT and non-Apple GPUs.
+	if (thread_limit.is_empty() && p_device->supportsFamily(MTL::GPUFamilyApple7) && !p_device->supportsFamily(MTL::GPUFamilyApple9)) {
+		thread_limit = "1024";
+	}
+#endif
+	const NS::UInteger limit = override_size.is_empty() ? trace_thread_limit(thread_limit, p_local, p_device->maxThreadsPerThreadgroup().width) : 0;
 	NS::Error *error = nullptr;
 	if (limit) {
 		NS::SharedPtr<MTL::ComputePipelineDescriptor> desc = NS::TransferPtr(MTL::ComputePipelineDescriptor::alloc()->init());

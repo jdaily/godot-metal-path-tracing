@@ -429,7 +429,8 @@ void RenderRaytracing::cleanup_caches() {
 	}
 	surface_chunks.clear();
 
-	// Free all cached deformed surface data.
+	// Deformed surfaces own their vertex data but share the mesh index
+	// buffer. Releasing that buffer also releases its dependent BLAS.
 	{
 		LocalVector<RID> live = deformed_pool.get_owned_list();
 		for (uint32_t i = 0; i < live.size(); i++) {
@@ -438,7 +439,7 @@ void RenderRaytracing::cleanup_caches() {
 				continue;
 			}
 			if (e->ptr) {
-				if (e->ptr->blas.is_valid()) {
+				if (e->ptr->blas.is_valid() && rd->acceleration_structure_is_valid(e->ptr->blas)) {
 					rd->free_rid(e->ptr->blas);
 				}
 				memdelete(e->ptr);
@@ -641,7 +642,7 @@ void RenderRaytracing::prepare_frame() {
 				continue;
 			}
 			if (e->ptr) {
-				if (e->ptr->blas.is_valid()) {
+				if (e->ptr->blas.is_valid() && rd->acceleration_structure_is_valid(e->ptr->blas)) {
 					rd->free_rid(e->ptr->blas);
 				}
 				memdelete(e->ptr);
@@ -840,7 +841,9 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 	// Reallocate owned storage if the surface grew.
 	if (entry.owned_vb_full_capacity < full_size) {
 		if (entry.ptr && entry.ptr->blas.is_valid()) {
-			rd->free_rid(entry.ptr->blas);
+			if (rd->acceleration_structure_is_valid(entry.ptr->blas)) {
+				rd->free_rid(entry.ptr->blas);
+			}
 			entry.ptr->blas = RID();
 			entry.blas_built_once = false;
 		}
@@ -887,7 +890,9 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 			entry.ptr = memnew(RTSurfaceData);
 		}
 		if (entry.ptr->blas.is_valid()) {
-			rd->free_rid(entry.ptr->blas);
+			if (rd->acceleration_structure_is_valid(entry.ptr->blas)) {
+				rd->free_rid(entry.ptr->blas);
+			}
 			entry.ptr->blas = RID();
 		}
 		_populate_surface_blas(p_mesh_surface, entry.owned_vb_full, true, true, true,
@@ -3747,7 +3752,8 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 
 		// Only a mixed intersector issues query-only rays. The same binding
 		// accepts the complete scene because the shader retains the mask.
-		static const bool separate_queries = OS::get_singleton()->get_environment("GODOT_MTL_RT_QUERY_TLAS") == "1";
+		static const bool separate_queries = OS::get_singleton()->get_environment("GODOT_MTL_RT_QUERY_TLAS") != "0" &&
+				OS::get_singleton()->get_environment("GODOT_MTL_RT_INTERSECTOR") != "0";
 		const bool mixed = p_rt_flags & SceneShaderRaytracing::RT_FLAG_MIXED_ALPHA;
 		const RID query_tlas = separate_queries && mixed && p_state->tlas_built ? p_state->get_query_tlas() : p_state->tlas;
 		RD::Uniform query;
@@ -3755,13 +3761,11 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		query.uniform_type = RD::UNIFORM_TYPE_ACCELERATION_STRUCTURE;
 		query.append_id(query_tlas);
 		uniforms.push_back(query);
-#ifdef DEBUG_ENABLED
 		static bool reported_query_tlas = false;
 		if (!reported_query_tlas && query_tlas != p_state->tlas) {
 			print_verbose("METAL_RT_QUERY_TLAS=active");
 			reported_query_tlas = true;
 		}
-#endif
 	}
 
 	RID shader_rd = shader ? shader->get_pipeline_shader_rd(p_rt_flags) : RID();

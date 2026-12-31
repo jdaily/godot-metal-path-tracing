@@ -235,16 +235,10 @@ MetalRTShaderLowering::TraversalClassBits RenderingShaderContainerMetal::_rt_opa
 	if (intersector_env == "0") {
 		return MetalRTShaderLowering::TRAVERSAL_CLASS_NONE;
 	}
-	// Apple9+ (M3 and newer) have hardware ray tracing, where the intersector lane
-	// is the win. On macOS a profile below Apple7 means an Intel/AMD (mac2) GPU
-	// with no Apple family; the intersector lane measured ~18% faster there too
-	// (Intel Iris Plus 640), so use it for those as well. Apple7/Apple8 (M1/M2)
-	// keep the query lane.
-	if (device_profile->gpu >= MetalDeviceProfile::GPU::Apple9) {
-		return MetalRTShaderLowering::TRAVERSAL_CLASS_OPAQUE_TRIANGLES;
-	}
-	if (device_profile->platform == MetalDeviceProfile::Platform::macOS &&
-			device_profile->gpu < MetalDeviceProfile::GPU::Apple7) {
+	// The macOS compute lane already requires ray queries and function pointers.
+	// Both software and hardware traversal can specialize opaque triangles.
+	if (device_profile->platform == MetalDeviceProfile::Platform::macOS ||
+			device_profile->gpu >= MetalDeviceProfile::GPU::Apple9) {
 		return MetalRTShaderLowering::TRAVERSAL_CLASS_OPAQUE_TRIANGLES;
 	}
 	return MetalRTShaderLowering::TRAVERSAL_CLASS_NONE;
@@ -874,12 +868,9 @@ bool RenderingShaderContainerMetal::_set_code_from_spirv(const ReflectShader &p_
 			// Native-intersector lane, driven by the traversal-class registry in
 			// MetalRTShaderLowering (TRAVERSAL_METADATA): each declared class is applied
 			// transactionally and the per-stage metadata records what was
-			// injected and what was eligible. Default on for the Apple9+
-			// hardware-RT tier, where Apple recommends the intersector over
-			// intersection_query (measured 47.5 -> 64 fps at 1080p/4spp/2bounce
-			// on M5); pre-Apple9 tiers keep the query path until a benefit is
-			// measured there. GODOT_MTL_RT_INTERSECTOR=1 forces the lane on for
-			// A/B runs, =0 forces the query path. When the lane is off the
+			// injected and what was eligible. GODOT_MTL_RT_INTERSECTOR=1
+			// forces the lane on for A/B runs, =0 forces the query path.
+			// When the lane is off the
 			// source is only probed so cache validation still knows this MSL
 			// was compiled for the query path.
 			const MetalRTShaderLowering::TraversalClassBits mode = _rt_opaque_mode();
