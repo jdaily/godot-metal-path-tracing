@@ -553,6 +553,7 @@ enum class MDCommandBufferStateType {
 	InlineRender, // A one-off render encoder for clear/resolve helper commands is active.
 	Compute, // A compute encoder is active.
 	Blit, // A blit-style encoder is active.
+	AccelerationStructure, // An encoder shared by consecutive BLAS refits is active.
 };
 
 /// Base struct for render state shared between MTL3 and MTL4 implementations.

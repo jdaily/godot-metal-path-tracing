@@ -173,6 +173,9 @@ void MDCommandBuffer::begin_label(const char *p_label_name, const Color &p_color
 		case MDCommandBufferStateType::Blit:
 			blit.encoder->pushDebugGroup(s.get());
 			break;
+		case MDCommandBufferStateType::AccelerationStructure:
+			refit.encoder->pushDebugGroup(s.get());
+			break;
 	}
 	label_stack.push_back({ type, false });
 #ifdef DEBUG_ENABLED
@@ -213,6 +216,9 @@ void MDCommandBuffer::end_label() {
 		case MDCommandBufferStateType::Blit:
 			blit.encoder->popDebugGroup();
 			break;
+		case MDCommandBufferStateType::AccelerationStructure:
+			refit.encoder->popDebugGroup();
+			break;
 	}
 }
 
@@ -237,6 +243,9 @@ void MDCommandBuffer::_pop_active_encoder_labels() {
 				break;
 			case MDCommandBufferStateType::Blit:
 				blit.encoder->popDebugGroup();
+				break;
+			case MDCommandBufferStateType::AccelerationStructure:
+				refit.encoder->popDebugGroup();
 				break;
 			case MDCommandBufferStateType::None:
 				break;
@@ -275,6 +284,8 @@ void MDCommandBuffer::_end() {
 			return _end_compute_dispatch();
 		case MDCommandBufferStateType::Blit:
 			return _end_blit();
+		case MDCommandBufferStateType::AccelerationStructure:
+			return _end_refit();
 	}
 }
 
@@ -316,7 +327,7 @@ void MDCommandBuffer::pipeline_barrier(BitField<RDD::PipelineStageBits> p_src_st
 	// the transfer-worker calls in rendering_device.cpp are gated on
 	// API_TRAIT_TEXTURES_REQUIRE_LAYOUT_TRANSITIONS, which Metal returns false
 	// for, and RenderingDevice exposes no public barrier API.
-	DEV_ASSERT(!(render.encoder || compute.encoder || blit.encoder || inline_render.encoder));
+	DEV_ASSERT(!(render.encoder || compute.encoder || blit.encoder || inline_render.encoder || refit.encoder));
 }
 
 #pragma mark - Timestamp
@@ -402,6 +413,8 @@ void MDCommandBuffer::bind_pipeline(RDD::PipelineID p_pipeline) {
 		_end_inline_render();
 	} else if (type == MDCommandBufferStateType::Blit) {
 		_end_blit();
+	} else if (type == MDCommandBufferStateType::AccelerationStructure) {
+		_end_refit();
 	}
 
 	if (p->type == MDPipelineType::Render) {
@@ -491,6 +504,9 @@ MTL::BlitCommandEncoder *MDCommandBuffer::_ensure_blit_encoder() {
 			break;
 		case MDCommandBufferStateType::Blit:
 			return blit.encoder.get();
+		case MDCommandBufferStateType::AccelerationStructure:
+			_end_refit();
+			break;
 	}
 
 	type = MDCommandBufferStateType::Blit;
@@ -928,6 +944,9 @@ MTL::RenderCommandEncoder *MDCommandBuffer::get_new_render_encoder_with_descript
 			break;
 		case MDCommandBufferStateType::Blit:
 			_end_blit();
+			break;
+		case MDCommandBufferStateType::AccelerationStructure:
+			_end_refit();
 			break;
 	}
 
@@ -1791,6 +1810,8 @@ void MDCommandBuffer::compute_begin_pass() {
 		_end_inline_render();
 	} else if (type == MDCommandBufferStateType::Blit) {
 		_end_blit();
+	} else if (type == MDCommandBufferStateType::AccelerationStructure) {
+		_end_refit();
 	}
 
 	// Split only between completed lists, never inside an encoder. The
@@ -2009,11 +2030,15 @@ void MDCommandBuffer::acceleration_structure_build(MDAccelerationStructure *p_ac
 
 void MDCommandBuffer::acceleration_structure_refit(MDAccelerationStructure *p_acceleration_structure, MTL::Buffer *p_scratch_buffer) {
 	DEV_ASSERT(command_buffer() != nullptr);
-	end();
-
-	NS::SharedPtr<MTL::AccelerationStructureCommandEncoder> encoder = NS::RetainPtr(command_buffer()->accelerationStructureCommandEncoder());
-	p_acceleration_structure->encode_refit(encoder.get(), p_scratch_buffer);
-	encoder->endEncoding();
+	// Each BLAS owns its scratch buffer, and the graph never puts two updates of
+	// one BLAS in a level, so refits may overlap within a single encoder. Every
+	// other command, and the end of the level, closes it.
+	if (type != MDCommandBufferStateType::AccelerationStructure) {
+		end();
+		type = MDCommandBufferStateType::AccelerationStructure;
+		refit.encoder = NS::RetainPtr(command_buffer()->accelerationStructureCommandEncoder());
+	}
+	p_acceleration_structure->encode_refit(refit.encoder.get(), p_scratch_buffer);
 
 	retain_resource(reinterpret_cast<CFTypeRef>(p_acceleration_structure->descriptor.get()));
 	retain_resource(reinterpret_cast<CFTypeRef>(p_acceleration_structure->accel.get()));
@@ -2082,6 +2107,15 @@ void MDCommandBuffer::_end_blit() {
 	_fence_update(blit.encoder.get());
 	blit.encoder->endEncoding();
 	blit.reset();
+	reset();
+}
+
+void MDCommandBuffer::_end_refit() {
+	DEV_ASSERT(type == MDCommandBufferStateType::AccelerationStructure);
+
+	_pop_active_encoder_labels();
+	refit.encoder->endEncoding();
+	refit.reset();
 	reset();
 }
 

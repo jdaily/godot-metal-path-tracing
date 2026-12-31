@@ -363,6 +363,7 @@ private:
 	void _end_compute_dispatch();
 	void _end_inline_render();
 	void _end_blit();
+	void _end_refit();
 	void _pop_active_encoder_labels();
 	void _set_inline_render_encoder(MTL::RenderCommandEncoder *p_encoder);
 	MTL::BlitCommandEncoder *_ensure_blit_encoder();
@@ -600,6 +601,14 @@ public:
 			encoder.reset();
 		}
 	} blit;
+
+	// Shared by consecutive BLAS refits, which never depend on each other.
+	struct {
+		NS::SharedPtr<MTL::AccelerationStructureCommandEncoder> encoder;
+		_FORCE_INLINE_ void reset() {
+			encoder.reset();
+		}
+	} refit;
 
 	_FORCE_INLINE_ MTL::CommandBuffer *get_command_buffer() override {
 		return command_buffer();

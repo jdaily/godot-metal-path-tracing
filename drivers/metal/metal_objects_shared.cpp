@@ -705,6 +705,7 @@ void MDCommandBufferBase::encode_push_constant_data(RDD::ShaderID p_shader, Vect
 		} break;
 		case MDCommandBufferStateType::InlineRender:
 		case MDCommandBufferStateType::Blit:
+		case MDCommandBufferStateType::AccelerationStructure:
 		case MDCommandBufferStateType::None:
 			return;
 	}
