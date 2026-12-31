@@ -48,6 +48,17 @@ class MaterialParityTest(unittest.TestCase):
             self.capture(label, {}, samples_per_pixel=1)
         self.assertEqual(verify(self.root, self.fixture, native_lane="wavefront"), 0)
 
+    def test_partitioned_traversal_keeps_wavefront_on_both_sides(self):
+        for label in ("cold", "query"):
+            self.capture(label, {}, samples_per_pixel=1)
+        for lane, mode in (("wavefront-full", "1"), ("wavefront-shadow", "shadow")):
+            with self.subTest(lane=lane):
+                self.assertEqual(verify(self.root, self.fixture, native_lane=lane), 0)
+                metrics = json.loads(self.metrics.read_text(encoding="utf-8"))
+                prefix = "GODOT_MTL_RT_WAVEFRONT=1 GODOT_MTL_RT_INTERSECTOR="
+                self.assertEqual(metrics["default_lane"], prefix + mode)
+                self.assertEqual(metrics["comparison_lane"], prefix + "0")
+
     def test_reject_mismatched_sampling_before_image_comparison(self):
         self.capture("cold", {}, samples_per_pixel=1)
         self.capture("query", {}, samples_per_pixel=4)

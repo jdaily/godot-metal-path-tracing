@@ -18,6 +18,8 @@ from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
+from parity_lanes import PARITY_LANES
+
 SCRIPT_PATH = Path(__file__).resolve()
 REPO_ROOT = SCRIPT_PATH.parents[2]
 DEFAULT_ARTIFACT_ROOT = REPO_ROOT / "mac-rt-planning" / "artifacts"
@@ -94,9 +96,9 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--parity-lane",
-        choices=("full", "shadow", "wavefront"),
+        choices=tuple(PARITY_LANES),
         default="full",
-        help="Compare native traversal, native shadows or split query dispatches against single-pass queries.",
+        help="Compare traversal or scheduling. With wavefront-full or wavefront-shadow, keep both runs split.",
     )
     parser.add_argument("--arch", choices=("arm64", "x86_64"), default="arm64")
     parser.add_argument(
@@ -583,13 +585,24 @@ def make_commands(
         ])
 
     if "intersector-parity" in stages:
-        wavefront = args.parity_lane == "wavefront"
-        shadows_only = args.parity_lane == "shadow"
-        native_lane = "wavefront" if wavefront else ("shadow" if shadows_only else "1")
-        native_class = "opaque_shadows" if shadows_only else "opaque_triangles"
+        lane = PARITY_LANES[args.parity_lane]
+        split_marker = "METAL_RT_WAVEFRONT=active"
+        native_markers = [split_marker] if lane.wavefront else []
+        if lane.intersector != "0":
+            native_class = "opaque_shadows" if lane.intersector == "shadow" else "opaque_triangles"
+            native_markers.append(f"{native_class} native lane injected")
+        query_markers = [
+            "intersector fast path disabled by GODOT_MTL_RT_INTERSECTOR=0",
+            "opaque_triangles native lane eligible (probe only)",
+        ]
+        query_forbidden = METAL_VALIDATION_FORBIDDEN_PATTERNS
+        if lane.query_wavefront:
+            query_markers.append(split_marker)
+        else:
+            query_forbidden = (*query_forbidden, split_marker)
         parity_environment = {
-            "GODOT_MTL_RT_WAVEFRONT": "0",
-            "GODOT_MRT_WAVEFRONT_COMPARE": "1" if wavefront else "0",
+            "GODOT_MTL_RT_WAVEFRONT": str(int(lane.query_wavefront)),
+            "GODOT_MRT_WAVEFRONT_COMPARE": str(int(lane.wavefront)),
             **METAL_VALIDATION_ENVIRONMENT,
             "GODOT_MRT_EDITOR_CAPTURE": "1",
             "GODOT_MRT_FIXED_SAMPLE": "1",
@@ -644,12 +657,12 @@ def make_commands(
                     **parity_environment,
                     "GODOT_MRT_FIXTURE": "e1_geometry",
                     "GODOT_MRT_CAPTURE_LABEL": "cold",
-                    "GODOT_MTL_RT_INTERSECTOR": "0" if wavefront else native_lane,
-                    "GODOT_MTL_RT_WAVEFRONT": "1" if wavefront else "0",
+                    "GODOT_MTL_RT_INTERSECTOR": lane.intersector,
+                    "GODOT_MTL_RT_WAVEFRONT": str(int(lane.wavefront)),
                 },
                 required_log_patterns=(
                     *geometry_markers,
-                    "METAL_RT_WAVEFRONT=active" if wavefront else f"{native_class} native lane injected",
+                    *native_markers,
                 ),
                 forbidden_log_patterns=METAL_VALIDATION_FORBIDDEN_PATTERNS,
             ),
@@ -666,14 +679,13 @@ def make_commands(
                 },
                 required_log_patterns=(
                     *geometry_markers,
-                    "intersector fast path disabled by GODOT_MTL_RT_INTERSECTOR=0",
-                    "opaque_triangles native lane eligible (probe only)",
+                    *query_markers,
                 ),
-                forbidden_log_patterns=(*METAL_VALIDATION_FORBIDDEN_PATTERNS, "METAL_RT_WAVEFRONT=active"),
+                forbidden_log_patterns=query_forbidden,
             ),
             command_record(
                 "intersector-parity-geometry-verify",
-                [sys.executable, str(INTERSECTOR_PARITY_VERIFY_SCRIPT), str(artifact_dir), "e1_geometry", "--native-lane", native_lane],
+                [sys.executable, str(INTERSECTOR_PARITY_VERIFY_SCRIPT), str(artifact_dir), "e1_geometry", "--native-lane", args.parity_lane],
                 requires_passed="intersector-parity-geometry-query" if args.arch == "arm64" else None,
                 preset_skip_reason="unsupported_arch" if args.arch != "arm64" else None,
                 required_log_patterns=("METAL_RT_INTERSECTOR_INTERSECTOR_PARITY=passed fixture=e1_geometry",),
@@ -687,12 +699,12 @@ def make_commands(
                     **parity_environment,
                     "GODOT_MRT_FIXTURE": "e2_materials",
                     "GODOT_MRT_CAPTURE_LABEL": "cold",
-                    "GODOT_MTL_RT_INTERSECTOR": "0" if wavefront else native_lane,
-                    "GODOT_MTL_RT_WAVEFRONT": "1" if wavefront else "0",
+                    "GODOT_MTL_RT_INTERSECTOR": lane.intersector,
+                    "GODOT_MTL_RT_WAVEFRONT": str(int(lane.wavefront)),
                 },
                 required_log_patterns=(
                     *material_markers,
-                    "METAL_RT_WAVEFRONT=active" if wavefront else f"{native_class} native lane injected",
+                    *native_markers,
                 ),
                 forbidden_log_patterns=METAL_VALIDATION_FORBIDDEN_PATTERNS,
             ),
@@ -709,14 +721,13 @@ def make_commands(
                 },
                 required_log_patterns=(
                     *material_markers,
-                    "intersector fast path disabled by GODOT_MTL_RT_INTERSECTOR=0",
-                    "opaque_triangles native lane eligible (probe only)",
+                    *query_markers,
                 ),
-                forbidden_log_patterns=(*METAL_VALIDATION_FORBIDDEN_PATTERNS, "METAL_RT_WAVEFRONT=active"),
+                forbidden_log_patterns=query_forbidden,
             ),
             command_record(
                 "intersector-parity-material-verify",
-                [sys.executable, str(INTERSECTOR_PARITY_VERIFY_SCRIPT), str(artifact_dir), "e2_materials", "--native-lane", native_lane],
+                [sys.executable, str(INTERSECTOR_PARITY_VERIFY_SCRIPT), str(artifact_dir), "e2_materials", "--native-lane", args.parity_lane],
                 requires_passed="intersector-parity-material-query" if args.arch == "arm64" else None,
                 preset_skip_reason="unsupported_arch" if args.arch != "arm64" else None,
                 required_log_patterns=("METAL_RT_INTERSECTOR_INTERSECTOR_PARITY=passed fixture=e2_materials",),

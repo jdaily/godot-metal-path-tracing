@@ -328,3 +328,32 @@ samples per pixel for the default comparison, or one for the wavefront
 comparison. The mutated beauty view must contain the cyan reload even
 when the two paths produce identical pixels. These checks keep fixture
 errors separate from numerical differences in rendering.
+
+### Isolate traversal on the split schedule
+
+The original `--parity-lane wavefront` compares split and single-dispatch
+queries. To isolate traversal instead, choose `wavefront-full` for the
+partitioned intersection and shadow searches or `wavefront-shadow` for
+shadows alone. These comparisons keep both sides on the split schedule,
+with one sample, a fixed seed and compaction disabled. The control uses
+queries throughout. Require the split marker on both runs and the requested
+traversal marker on the candidate. Check the recorded settings in each
+metrics file before comparing images.
+
+From the engine root, with a Metal editor build at `$BINARY`, run
+
+```sh
+for lane in wavefront-full wavefront-shadow; do
+    for sync in none barriers; do
+        GODOT_MTL_SYNC_MODE="$sync" GODOT_MTL_RT_SEGMENTS=force \
+            python3 tests/metal_rt/run_mac_rt_tests.py --stage intersector-parity \
+            --parity-lane "$lane" --binary "$BINARY" \
+            --artifact-dir "$(mktemp -d)/$lane-$sync"
+    done
+done
+```
+
+The M2 Pro check of `wavefront-full` passed all ten comparisons with both
+synchronization modes. One pixel of the initial material colour differed by
+one channel level. The geometry and material IDs matched exactly. Also test
+the unvalidated kernel before adopting any new compiler settings.

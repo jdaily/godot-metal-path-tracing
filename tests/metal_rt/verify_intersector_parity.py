@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from image_diff import ImageDiffError, read_rgba8_png, write_rgba8_png
+from parity_lanes import PARITY_LANES
 from verify_material_scene import region_mean_rgb
 
 FIXTURES: dict[str, dict[str, Any]] = {
@@ -51,7 +52,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Compare default and forced-query Metal RT captures.")
     parser.add_argument("artifact_dir", type=Path)
     parser.add_argument("fixture", choices=tuple(FIXTURES))
-    parser.add_argument("--native-lane", choices=("1", "shadow", "wavefront"), default="1")
+    parser.add_argument("--native-lane", choices=("1", *PARITY_LANES), default="1")
     return parser.parse_args()
 
 
@@ -70,6 +71,8 @@ def sha256(path: Path) -> str:
 
 
 def verify(artifact_dir: Path, fixture: str, native_lane: str = "1") -> int:
+    # Keep accepting "1" from earlier test runners.
+    lane = PARITY_LANES["full" if native_lane == "1" else native_lane]
     contract = FIXTURES[fixture]
     manifests: dict[str, dict[str, Any]] = {}
     for label in ("cold", "query"):
@@ -83,7 +86,7 @@ def verify(artifact_dir: Path, fixture: str, native_lane: str = "1") -> int:
             "resolution": [64, 64],
             "format": "rgba8_png",
             "denoiser": "none",
-            "samples_per_pixel": 1 if native_lane == "wavefront" else 4,
+            "samples_per_pixel": 1 if lane.wavefront else 4,
         }
         mismatches = [
             f"{key}={manifest.get(key)!r}, expected {expected!r}"
@@ -148,8 +151,8 @@ def verify(artifact_dir: Path, fixture: str, native_lane: str = "1") -> int:
         "failures": failures,
         "fixture": fixture,
         "fixture_revision": contract["revision"],
-        "default_lane": "GODOT_MTL_RT_WAVEFRONT=1" if native_lane == "wavefront" else f"GODOT_MTL_RT_INTERSECTOR={native_lane}",
-        "comparison_lane": "GODOT_MTL_RT_INTERSECTOR=0",
+        "default_lane": lane.describe(),
+        "comparison_lane": lane.describe(query=True),
         "comparison": comparisons,
     }
     metrics_path = artifact_dir / f"{fixture}_intersector_intersector_parity_metrics.json"
