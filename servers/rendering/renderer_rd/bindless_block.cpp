@@ -69,7 +69,9 @@ void BindlessBlock::begin_frame() {
 				free_indices.push_back(i);
 			}
 			++free_indices_count;
-		} else {
+		} else if (textures[i] != default_texture) {
+			// A previously freed slot still contains the default. Never
+			// redirect the permanent white entry to a reusable index.
 			texture_to_index[textures[i]] = i;
 		}
 	}
@@ -142,6 +144,50 @@ void BindlessBlock::finalize(RID p_shader, uint32_t p_set_index) {
 	rd->set_resource_name(uniform_set, "Bindless Texture Set");
 
 	needs_refinalize = false;
+}
+
+void BindlessBlock::View::release(RenderingDevice *p_rd) {
+	if (uniform_set.is_valid() && p_rd->uniform_set_is_valid(uniform_set)) {
+		p_rd->free_rid(uniform_set);
+	}
+	uniform_set = RID();
+	bound.clear();
+}
+
+RID BindlessBlock::view_set(View &p_view, RID p_shader, uint32_t p_set_index) {
+	// A slot can be recycled without its active bit changing. Compare the
+	// actual handles and let RD retire replaced sets with the submitting frame.
+	bool changed = p_view.bound.size() != textures.size() || !p_view.uniform_set.is_valid() || !rd->uniform_set_is_valid(p_view.uniform_set);
+	uint32_t omitted = 0;
+	for (uint32_t i = 1; i < textures.size(); i++) {
+		const RID texture = p_view.uses(i) ? textures[i] : default_texture;
+		omitted += texture != textures[i];
+		changed = changed || p_view.bound[i] != texture;
+	}
+	if (omitted == 0) {
+		p_view.release(rd);
+		return uniform_set;
+	}
+	if (!changed) {
+		return p_view.uniform_set;
+	}
+	p_view.release(rd);
+	RD::Uniform u;
+	u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
+	u.binding = 0;
+	u.variable_count = true;
+	for (uint32_t i = 0; i < textures.size(); i++) {
+		const RID texture = p_view.uses(i) ? textures[i] : default_texture;
+		u.append_id(texture);
+		p_view.bound.push_back(texture);
+	}
+	p_view.uniform_set = rd->uniform_set_create(Vector<RD::Uniform>{ u }, p_shader, p_set_index);
+	if (!p_view.uniform_set.is_valid()) {
+		return uniform_set;
+	}
+	rd->set_resource_name(p_view.uniform_set, "RT View Texture Set");
+	print_verbose(vformat("Metal RT: view textures retained=%d omitted=%d", textures.size() - omitted, omitted));
+	return p_view.uniform_set;
 }
 
 void BindlessBlock::clear() {

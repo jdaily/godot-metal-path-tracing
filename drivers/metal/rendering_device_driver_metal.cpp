@@ -56,6 +56,7 @@
 #include "core/os/os.h"
 #include "core/string/ustring.h"
 #include "core/templates/hash_map.h"
+#include "core/templates/hash_set.h"
 #include "drivers/apple/foundation_helpers.h"
 #include "drivers/metal/metal_rt_geometry.h"
 #include "drivers/metal/pixel_formats.h"
@@ -1363,8 +1364,9 @@ RDD::ShaderID RenderingDeviceDriverMetal::shader_create_from_container(const Ref
 				device->supportsFamily(MTL::GPUFamilyApple9) && device->supportsRaytracing() && device->supportsFunctionPointers() &&
 				OS::get_singleton()->get_environment("GODOT_MTL_RT_NATIVE_SECONDARY") != "0") {
 			std::string alternate(source->utf8String());
-			const bool dedicated = OS::get_singleton()->get_environment("GODOT_MTL_RT_DEDICATED_SECONDARY") == "1";
-			if (MetalRTShaderLowering::make_native_secondary(alternate, dedicated)) {
+			const bool compact = OS::get_singleton()->get_environment("GODOT_MTL_RT_COMPACT_SECONDARY") == "1";
+			const bool dedicated = compact || OS::get_singleton()->get_environment("GODOT_MTL_RT_DEDICATED_SECONDARY") == "1";
+			if (MetalRTShaderLowering::make_native_secondary(alternate, dedicated, compact)) {
 				library->has_dedicated_secondary = dedicated && alternate.find("kernel void godot_secondary(") != std::string::npos;
 				library->secondary_version = options->languageVersion();
 				library->secondary_source = NS::TransferPtr(NS::String::alloc()->init(alternate.c_str(), NS::UTF8StringEncoding));
@@ -1641,6 +1643,32 @@ RDD::UniformSetID RenderingDeviceDriverMetal::uniform_set_create(VectorView<Boun
 		}
 
 #undef ADD_USAGE
+
+		if (shader_set.has_unbounded_array) {
+			static const bool profile_textures = OS::get_singleton()->get_environment("GODOT_MTL_RT_TEXTURE_TIMES") == "1";
+			if (profile_textures) {
+				// An sRGB view and a linear view can name one allocation.
+				HashSet<MTL::Texture *> roots;
+				uint64_t bytes = 0;
+				for (uint32_t i = 0; i < p_uniforms.size(); i++) {
+					const BoundUniform &uniform = p_uniforms[i];
+					if (uniform.type != UNIFORM_TYPE_TEXTURE) {
+						continue;
+					}
+					for (const auto &id : uniform.ids) {
+						MTL::Texture *texture = ((TextureInfo *)id.id)->texture.get();
+						while (texture->parentTexture()) {
+							texture = texture->parentTexture();
+						}
+						if (!roots.has(texture)) {
+							roots.insert(texture);
+							bytes += texture->allocatedSize();
+						}
+					}
+				}
+				print_verbose(vformat("METAL_RT_TEXTURES roots=%d bytes=%d", roots.size(), bytes));
+			}
+		}
 
 		if (!bound_resources.is_empty()) {
 			for (const KeyValue<MTL::Resource *, StageResourceUsage> &keyval : bound_resources) {

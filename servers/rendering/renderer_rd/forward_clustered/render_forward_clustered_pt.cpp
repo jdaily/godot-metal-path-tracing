@@ -187,6 +187,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 	// below can bind without RenderRaytracing keeping hidden "current" state.
 	RID rt_uniform_set;
 	RID rt_guide_uniform_set;
+	RID rt_intersection_textures;
 	bool using_depth_reconstruct = false;
 
 	if (rb_data.is_valid() && raytracing && raytracing->get_shader()) {
@@ -224,6 +225,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			}
 			rt_uniform_set = raytracing->update_uniform_set(rt_state, p_render_data, rt_flags);
 			rt_guide_uniform_set = rt_state->guide_uniform_set;
+			rt_intersection_textures = rt_state->intersection_textures;
 		}
 	} else if (rb_data.is_valid() && raytracing && raytracing->dlss_rr_has_buffers(rb.ptr())) {
 		// No RT shader available: free DLSS RR buffers so DLSS falls back to SR.
@@ -392,13 +394,13 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			guide_pipeline = raytracing->get_shader()->get_raytracing_pipeline(guide_flags);
 			guide_sbt = raytracing->get_shader()->get_hit_sbt(guide_flags);
 		}
-		auto dispatch = [&](RID p_pipeline, RID p_sbt, RID p_set, uint32_t p_bounce, uint32_t p_row, uint32_t p_rows) {
+		auto dispatch = [&](RID p_pipeline, RID p_sbt, RID p_set, RID p_textures, uint32_t p_bounce, uint32_t p_row, uint32_t p_rows) {
 			RD *rd = RD::get_singleton();
 			RD::RaytracingListID list = rd->raytracing_list_begin();
 			rd->raytracing_list_bind_raytracing_pipeline(list, p_pipeline);
 			rd->raytracing_list_bind_uniform_set(list, p_set, 0);
-			if (bindless_set.is_valid()) {
-				rd->raytracing_list_bind_uniform_set(list, bindless_set, 1);
+			if (p_textures.is_valid()) {
+				rd->raytracing_list_bind_uniform_set(list, p_textures, 1);
 			}
 			if (split) {
 				const uint32_t constants[4] = { p_bounce, p_row, p_rows, 0 };
@@ -417,11 +419,11 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			for (int row = 0; row < rt_size.height; row += rows) {
 				const int count = MIN(rows, rt_size.height - row);
 				for (uint32_t bounce = 0; bounce <= max_bounces; bounce++) {
-					dispatch(rt_pipeline, rt_sbt, rt_uniform_set, bounce, row, count);
+					dispatch(rt_pipeline, rt_sbt, rt_uniform_set, rt_intersection_textures.is_valid() ? rt_intersection_textures : bindless_set, bounce, row, count);
 					if (bounce == 0 && guide_pipeline.is_valid()) {
-						dispatch(guide_pipeline, guide_sbt, rt_guide_uniform_set, 0, row, count);
+						dispatch(guide_pipeline, guide_sbt, rt_guide_uniform_set, bindless_set, 0, row, count);
 					}
-					dispatch(shade_pipeline, shade_sbt, rt_uniform_set, bounce, row, count);
+					dispatch(shade_pipeline, shade_sbt, rt_uniform_set, bindless_set, bounce, row, count);
 				}
 			}
 			static bool reported_wavefront = false;
@@ -430,10 +432,10 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 				reported_wavefront = true;
 			}
 		} else {
-			dispatch(rt_pipeline, rt_sbt, rt_uniform_set, 0, 0, rt_size.height);
+			dispatch(rt_pipeline, rt_sbt, rt_uniform_set, bindless_set, 0, 0, rt_size.height);
 			if (guide_pipeline.is_valid()) {
 				RENDER_TIMESTAMP("Denoiser Guides");
-				dispatch(guide_pipeline, guide_sbt, rt_guide_uniform_set, 0, 0, rt_size.height);
+				dispatch(guide_pipeline, guide_sbt, rt_guide_uniform_set, bindless_set, 0, 0, rt_size.height);
 			}
 		}
 

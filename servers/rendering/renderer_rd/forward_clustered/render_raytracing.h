@@ -356,6 +356,7 @@ struct RTDeformedGeometrySource {
 };
 
 struct RTMaterialData {
+	LocalVector<uint32_t> texture_slots;
 	alignas(16) RT_MaterialData data = {};
 	uint32_t global_buffer_index = UINT32_MAX;
 	uint32_t rt_sbt_offset = 0;
@@ -452,6 +453,22 @@ struct RTMaterialCacheEntry {
 /// `build_tlas` for that viewport, freed via `RenderRaytracing::free_viewport_state`
 /// from `RenderBufferDataForwardClustered::free_data()`.
 struct RTViewportState {
+	BindlessBlock::View texture_view;
+	BindlessBlock::View intersection_view;
+	RID intersection_textures;
+
+	void mark_material(const RTMaterialData &p_material) {
+		texture_view.mark(p_material.texture_slots);
+		// scene_raytracing_compute.glsl: ray_query_candidate_accepts()
+		// needs all custom inputs, but built-in scissor uses only albedo.
+		// The guide and shade kernels still bind every material texture.
+		if (p_material.data.flags & RT_MAT_FLAG_CUSTOM_SHADER) {
+			intersection_view.mark(p_material.texture_slots);
+		} else if (p_material.data.flags & RT_MAT_FLAG_ALPHA_SCISSOR) {
+			intersection_view.mark(p_material.data.albedo_texture_idx);
+		}
+	}
+
 	RID tlas;
 	// Optional subset for masked queries. The complete TLAS remains available
 	// to the intersector, unsplit shaders and failed allocation fallback.
@@ -646,7 +663,7 @@ class RenderRaytracing {
 			uint32_t p_cache_key,
 			RTSurfaceData *r_surf_data,
 			LocalVector<RID> &r_dirty_blas_list);
-	RTMaterialData *process_material(RID p_material_rid, uint16_t p_material_invalidation_counter);
+	RTMaterialData *process_material(RTViewportState *p_view, RID p_material_rid, uint16_t p_material_invalidation_counter);
 	bool _build_merged_mm_blas(
 			RID p_mm_rid,
 			RID p_mm_gpu_buffer,

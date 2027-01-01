@@ -40,6 +40,53 @@ TEST_FORCE_LINK(test_scene_shader_raytracing)
 
 namespace TestSceneShaderRaytracing {
 
+TEST_CASE("[MetalRT] View texture slots keep the default and rebuild independently on cache hits") {
+	BindlessBlock::View a;
+	BindlessBlock::View b;
+	LocalVector<uint32_t> cached;
+	cached.push_back(12);
+	cached.push_back(3);
+	cached.push_back(3);
+	a.begin();
+	b.begin();
+	a.mark(cached);
+	CHECK(a.uses(0));
+	CHECK(a.uses(3));
+	CHECK(a.uses(12));
+	CHECK_FALSE(a.uses(11));
+	CHECK_FALSE(b.uses(12));
+	b.mark(cached);
+	a.begin();
+	CHECK_FALSE(a.uses(3));
+	CHECK(b.uses(12));
+	a.mark(cached);
+	CHECK(a.uses(12));
+	CHECK_FALSE(a.uses(11));
+}
+
+TEST_CASE("[MetalRT] Wavefront intersection keeps cutout inputs and arbitrary custom maps") {
+	using namespace RendererSceneRenderImplementation;
+	RTViewportState view;
+	RTMaterialData material;
+	material.texture_slots.push_back(2);
+	material.texture_slots.push_back(7);
+	material.data.albedo_texture_idx = 2;
+	view.texture_view.begin();
+	view.intersection_view.begin();
+	view.mark_material(material);
+	CHECK(view.texture_view.uses(2));
+	CHECK(view.texture_view.uses(7));
+	CHECK_FALSE(view.intersection_view.uses(2));
+	CHECK_FALSE(view.intersection_view.uses(7));
+	material.data.flags = RT_MAT_FLAG_ALPHA_SCISSOR;
+	view.mark_material(material);
+	CHECK(view.intersection_view.uses(2));
+	CHECK_FALSE(view.intersection_view.uses(7));
+	material.data.flags = RT_MAT_FLAG_CUSTOM_SHADER;
+	view.mark_material(material);
+	CHECK(view.intersection_view.uses(7));
+}
+
 using SceneShader = RendererSceneRenderImplementation::SceneShaderRaytracing;
 
 TEST_CASE("[MetalRT] EDITOR_SCENE selects the editor route only when its scene shader is ready") {

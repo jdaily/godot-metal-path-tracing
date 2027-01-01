@@ -364,6 +364,7 @@ private:
 	void _end_inline_render();
 	void _end_blit();
 	void _end_refit();
+	MTL::AccelerationStructureCommandEncoder *_acceleration_encoder(const char *p_stage);
 	void _pop_active_encoder_labels();
 	void _set_inline_render_encoder(MTL::RenderCommandEncoder *p_encoder);
 	MTL::BlitCommandEncoder *_ensure_blit_encoder();
@@ -535,6 +536,7 @@ public:
 		uint32_t index;
 		bool render;
 		String label;
+		const char *stage = "compute";
 	};
 	Vector<PassSample> profile_passes;
 	LocalVector<String> profile_labels;
@@ -546,6 +548,8 @@ public:
 	bool profile_pending = false;
 	bool profile_active = false;
 	bool profile_unavailable = false;
+	template <typename Descriptor, typename Factory>
+	auto _profile_aux_encoder(const char *p_stage, Factory p_factory);
 	MTL::ComputeCommandEncoder *_profile_compute_encoder();
 	void _profile_trace_encoder(uint32_t p_width, uint32_t p_height);
 #endif

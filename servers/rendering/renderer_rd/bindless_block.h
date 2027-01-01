@@ -38,6 +38,36 @@ class BindlessBlock {
 public:
 	constexpr static uint32_t MAX_BINDLESS_TEXTURES = 128000;
 
+	// Keep indices stable across viewport changes, including indices embedded
+	// in cached custom material uniform buffers.
+	struct View {
+		LocalVector<uint8_t> active;
+		LocalVector<RID> bound;
+		RID uniform_set;
+
+		void begin() {
+			active.clear();
+			active.push_back(1); // The permanent default also marks an enabled, empty view.
+		}
+		void mark(uint32_t p_slot) {
+			while (active.size() <= p_slot) {
+				active.push_back(0);
+			}
+			active[p_slot] = 1;
+		}
+		void mark(const LocalVector<uint32_t> &p_slots) {
+			for (uint32_t slot : p_slots) {
+				mark(slot);
+			}
+		}
+		bool uses(uint32_t p_slot) const {
+			return p_slot == 0 || (p_slot < active.size() && active[p_slot]);
+		}
+		void release(RenderingDevice *p_rd);
+	};
+
+	RID view_set(View &p_view, RID p_shader, uint32_t p_set_index);
+
 	uint32_t add_texture(RID p_texture);
 
 	void initialize(RenderingDevice *p_rd);

@@ -202,6 +202,8 @@ void RenderRaytracing::_free_viewport_state_internal(RTViewportState *p_state) {
 	if (p_state->params_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(p_state->params_buffer);
 	}
+	p_state->texture_view.release(RD::get_singleton());
+	p_state->intersection_view.release(RD::get_singleton());
 	p_state->release_uniform_sets();
 	if (p_state->wavefront_paths.is_valid()) {
 		RD::get_singleton()->free_rid(p_state->wavefront_paths);
@@ -1546,7 +1548,7 @@ bool RenderRaytracing::update_procedural_blas(RTProceduralState *p_state, LocalV
 // Material processing
 // ---------------------------------------------------------------------------
 
-RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t p_material_invalidation_counter) {
+RTMaterialData *RenderRaytracing::process_material(RTViewportState *p_view, RID p_material_rid, uint16_t p_material_invalidation_counter) {
 	// Static default material for invalid/null materials
 	static RTMaterialData s_default_mat;
 	static bool s_default_mat_initialized = false;
@@ -1598,6 +1600,9 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 			}
 		}
 		if (!needs_refresh) {
+			if (p_view) {
+				p_view->mark_material(*entry->ptr);
+			}
 			return entry->ptr;
 		}
 	}
@@ -1608,6 +1613,14 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 	}
 
 	RTMaterialData *mat_data = entry->ptr;
+	mat_data->texture_slots.clear();
+	auto register_texture = [&](RID p_texture) {
+		const uint32_t slot = bindless_block->add_texture(p_texture);
+		if (p_view && slot != 0) {
+			mat_data->texture_slots.push_back(slot);
+		}
+		return slot;
+	};
 	RT_MaterialData &mat = mat_data->data;
 
 	// Initialize defaults
@@ -1659,13 +1672,13 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 	// Albedo is a color texture - needs sRGB->linear conversion
 	RID albedo_rd = get_material_texture("texture_albedo", true);
 	if (albedo_rd.is_valid()) {
-		mat.albedo_texture_idx = bindless_block->add_texture(albedo_rd);
+		mat.albedo_texture_idx = register_texture(albedo_rd);
 		mat.flags |= RT_MAT_FLAG_HAS_ALBEDO_TEX;
 	}
 
 	RID normal_rd = get_material_texture("texture_normal");
 	if (normal_rd.is_valid()) {
-		mat.normal_texture_idx = bindless_block->add_texture(normal_rd);
+		mat.normal_texture_idx = register_texture(normal_rd);
 		mat.flags |= RT_MAT_FLAG_HAS_NORMAL_MAP;
 
 		Variant normal_scale_var = material_storage->material_get_param(p_material_rid, "normal_scale");
@@ -1676,12 +1689,12 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 
 	RID orm_rd = get_material_texture("texture_orm");
 	if (orm_rd.is_valid()) {
-		mat.orm_texture_idx = bindless_block->add_texture(orm_rd);
+		mat.orm_texture_idx = register_texture(orm_rd);
 		mat.flags |= RT_MAT_FLAG_HAS_ORM_TEX;
 	} else {
 		RID roughness_rd = get_material_texture("texture_roughness");
 		if (roughness_rd.is_valid()) {
-			mat.orm_texture_idx = bindless_block->add_texture(roughness_rd);
+			mat.orm_texture_idx = register_texture(roughness_rd);
 			mat.flags |= RT_MAT_FLAG_HAS_ORM_TEX;
 		}
 	}
@@ -1689,7 +1702,7 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 	// Emission is a color texture - needs sRGB->linear conversion
 	RID emission_rd = get_material_texture("texture_emission", true);
 	if (emission_rd.is_valid()) {
-		mat.emission_texture_idx = bindless_block->add_texture(emission_rd);
+		mat.emission_texture_idx = register_texture(emission_rd);
 		mat.flags |= RT_MAT_FLAG_HAS_EMISSION_TEX;
 		// Set sensible defaults for emission when texture is present
 		mat.emission_color[0] = 1.0f;
@@ -1761,7 +1774,7 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 					if (tex_rid.is_valid()) {
 						RID rd_tex = ts->texture_get_rd_texture(tex_rid, tui.use_color);
 						if (rd_tex.is_valid()) {
-							bindless_idx = bindless_block->add_texture(rd_tex);
+							bindless_idx = register_texture(rd_tex);
 						}
 					}
 				} else {
@@ -1771,7 +1784,7 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 						if (tex_rid.is_valid()) {
 							RID rd_tex = ts->texture_get_rd_texture(tex_rid, tui.use_color);
 							if (rd_tex.is_valid()) {
-								bindless_idx = bindless_block->add_texture(rd_tex);
+								bindless_idx = register_texture(rd_tex);
 							}
 						}
 					}
@@ -1798,7 +1811,7 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 							break;
 					}
 					if (default_tex.is_valid()) {
-						bindless_idx = bindless_block->add_texture(default_tex);
+						bindless_idx = register_texture(default_tex);
 					}
 				}
 
@@ -1952,6 +1965,9 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 	entry->cached_rid_version = mat_version;
 	entry->last_used_frame = current_frame;
 
+	if (p_view) {
+		p_view->mark_material(*mat_data);
+	}
 	return mat_data;
 }
 
@@ -2669,6 +2685,12 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 	}
 
 	prepare_frame();
+	static const bool view_textures = OS::get_singleton()->get_environment("GODOT_MTL_RT_VIEW_TEXTURES") == "1";
+	RTViewportState *texture_view = view_textures && shader->uses_compute_scene_lane() ? state : nullptr;
+	if (texture_view) {
+		state->texture_view.begin();
+		state->intersection_view.begin();
+	}
 
 	// Builds bundle if needed; live_ready_mask drives TLAS inclusion below.
 	SceneShaderRaytracing *rt_shader_singleton = SceneShaderRaytracing::get_singleton();
@@ -2785,7 +2807,7 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 
 				// Material for procedural geometry (already validated above).
 				uint16_t proc_mat_counter = material_storage->material_get_rt_invalidation_counter(proc_material_rid);
-				RTMaterialData *proc_mat_data = process_material(proc_material_rid, proc_mat_counter);
+				RTMaterialData *proc_mat_data = process_material(texture_view, proc_material_rid, proc_mat_counter);
 				material_data.push_back(proc_mat_data->data);
 
 				// Procedural instances disable triangle culling and are opaque.
@@ -2852,7 +2874,7 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 				}
 
 				uint16_t material_counter = material_storage->material_get_rt_invalidation_counter(material_rid);
-				RTMaterialData *mat_data = process_material(material_rid, material_counter);
+				RTMaterialData *mat_data = process_material(texture_view, material_rid, material_counter);
 				if (mat_data->rt_sbt_offset > 0 &&
 						!rt_shader_singleton->is_hg_ready_in_bundle(mat_data->rt_sbt_offset, p_rt_flags)) {
 					mm_surf = mm_surf->next;
@@ -2978,7 +3000,7 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 			}
 
 			uint16_t material_counter = material_storage->material_get_rt_invalidation_counter(material_rid);
-			RTMaterialData *mat_data = process_material(material_rid, material_counter);
+			RTMaterialData *mat_data = process_material(texture_view, material_rid, material_counter);
 			if (mat_data->rt_sbt_offset > 0 &&
 					!rt_shader_singleton->is_hg_ready_in_bundle(mat_data->rt_sbt_offset, p_rt_flags)) {
 				surf = surf->next;
@@ -3786,6 +3808,19 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		if (bindless_block && bindless_block->is_initialized()) {
 			bindless_block->finalize(shader_rd, 1);
 			bindless_uniform_set = bindless_block->get_uniform_set();
+			bool filter = !p_state->texture_view.active.is_empty();
+#ifdef DEBUG_ENABLED
+			if (filter && OS::get_singleton()->get_environment("GODOT_MTL_RT_REFERENCE_TEXTURES") == "1") {
+				filter = false;
+			}
+#endif
+			p_state->intersection_textures = RID();
+			if (filter) {
+				bindless_uniform_set = bindless_block->view_set(p_state->texture_view, shader_rd, 1);
+				if (p_rt_flags & SceneShaderRaytracing::RT_FLAG_WAVEFRONT) {
+					p_state->intersection_textures = bindless_block->view_set(p_state->intersection_view, shader_rd, 1);
+				}
+			}
 		}
 	}
 

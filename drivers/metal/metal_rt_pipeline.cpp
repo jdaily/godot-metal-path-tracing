@@ -273,6 +273,9 @@ bool MDRaytracingPipeline::try_native_secondary(MTL::Device *p_device, const MDL
 				dedicated_table = make_table(split.get());
 				if (dedicated_table) {
 					dedicated_secondary = split;
+					if (OS::get_singleton()->get_environment("GODOT_MTL_RT_COMPACT_SECONDARY") == "1") {
+						print_verbose(vformat("Metal RT: compact secondary linked (threads=%dx%d, simd=%d)", threads_per_threadgroup.width, threads_per_threadgroup.height, split->threadExecutionWidth()));
+					}
 					print_verbose(vformat("Metal RT: dedicated secondary linked (flags=0x%x, slots=%d)", p_flags, hit_group_count));
 				}
 			}

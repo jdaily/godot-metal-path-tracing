@@ -38,7 +38,7 @@
 
 // This is a companion library. The normal main0 stays available even if
 // SPIRV-Cross changes its ABI or the Metal compiler rejects linked functions.
-bool MetalRTShaderLowering::make_native_secondary(std::string &r_source, bool p_split) {
+bool MetalRTShaderLowering::make_native_secondary(std::string &r_source, bool p_split, bool p_compact) {
 	const std::string &s = r_source;
 	constexpr const char *entry = "kernel void main0(constant spvDescriptorSetBuffer0& spvDescriptorSet0 [[buffer(0)]], device spvDescriptorSetBuffer1& spvDescriptorSet1 [[buffer(1)]], constant WavefrontDispatch& dispatch_data [[buffer(2)]], uint3 gl_GlobalInvocationID [[thread_position_in_grid]])";
 	const size_t kernel = s.find(entry);
@@ -182,9 +182,43 @@ bool godot_accept_cutout(uint id [[user_instance_id]], uint primitive [[primitiv
 		std::string split(entry);
 		split.replace(split.find("main0"), 5, "godot_secondary");
 		split.pop_back();
-		split += R"MSL(, GodotCutoutTable godot_table [[buffer(3)]])
+		if (p_compact) {
+			// Each SIMD group writes its own dense list. Read both lists
+			// after one barrier. Do not allocate a screen-sized ray queue.
+			// Keep the original strip-local ID for RNG, cutouts and stores.
+			split.replace(split.find("gl_GlobalInvocationID"), strlen("gl_GlobalInvocationID"), "original_id");
+			split += R"MSL(, GodotCutoutTable godot_table [[buffer(3)]],
+        uint3 group_size [[threads_per_threadgroup]], uint simd_width [[threads_per_simdgroup]],
+        uint lane [[thread_index_in_simdgroup]], uint wave [[simdgroup_index_in_threadgroup]])
 {
-    uint2 pixel = gl_GlobalInvocationID.xy;
+    uint3 gl_GlobalInvocationID = original_id;
+    threadgroup uint2 live_pixels[64];
+    threadgroup uint live_counts[2];
+    if (simd_width == 32u && group_size.x * group_size.y == 64u && group_size.z == 1u) {
+        uint w = spvDescriptorSet0.image.get_width();
+        bool inside = original_id.x < w && original_id.y < dispatch_data.rows &&
+                original_id.y + dispatch_data.row < spvDescriptorSet0.image.get_height();
+        uint live = 0u;
+        if (inside) {
+            live = uint()MSL" + paths + R"MSL(.paths[original_id.y * w + original_id.x].state != 0u);
+        }
+        uint rank = simd_prefix_exclusive_sum(live);
+        uint count = simd_sum(live);
+        if (lane == 0u) { live_counts[wave] = count; }
+        if (live != 0u) { live_pixels[wave * 32u + rank] = original_id.xy; }
+        // No early returns before every lane, including padding, has
+        // finished reading its path state and publishing its coordinates.
+        threadgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_device);
+        uint item = wave * 32u + lane;
+        if (item >= live_counts[0] + live_counts[1]) { return; }
+        uint slot = item < live_counts[0] ? item : item + 32u - live_counts[0];
+        gl_GlobalInvocationID.xy = live_pixels[slot];
+    }
+)MSL";
+		} else {
+			split += ", GodotCutoutTable godot_table [[buffer(3)]])\n{\n";
+		}
+		split += R"MSL(    uint2 pixel = gl_GlobalInvocationID.xy;
     if (pixel.y >= dispatch_data.rows) { return; }
     pixel.y += dispatch_data.row;
     uint2 image_size = uint2(spvDescriptorSet0.image.get_width(), spvDescriptorSet0.image.get_height());

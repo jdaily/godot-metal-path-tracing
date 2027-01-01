@@ -148,6 +148,11 @@ void MDCommandBuffer::_fence_update(MTL::BlitCommandEncoder *p_enc) {
 }
 
 #ifdef DEBUG_ENABLED
+static bool profile_trace_enabled() {
+	static const bool enabled = OS::get_singleton()->get_environment("GODOT_MTL_RT_COUNTERS") == "1";
+	return enabled;
+}
+
 static bool profile_passes_enabled() {
 	static const bool enabled = OS::get_singleton()->get_environment("GODOT_MTL_PASS_COUNTERS") == "1";
 	return enabled;
@@ -489,6 +494,27 @@ void MDCommandBuffer::mark_push_constants_dirty() {
 	}
 }
 
+#ifdef DEBUG_ENABLED
+template <typename Descriptor, typename Factory>
+auto MDCommandBuffer::_profile_aux_encoder(const char *p_stage, Factory p_factory) {
+	// Loading a large scene can record thousands of geometry builds.
+	// Bound their samples so the first trace and later passes still fit.
+	if (profile_active && profile_trace_enabled() && profile_next < 320 && _reserve_samples(2)) {
+		auto desc = NS::TransferPtr(Descriptor::alloc()->init());
+		auto *attachment = desc->sampleBufferAttachments()->object(0);
+		attachment->setSampleBuffer(profile_samples.get());
+		attachment->setStartOfEncoderSampleIndex(profile_next);
+		attachment->setEndOfEncoderSampleIndex(profile_next + 1);
+		if (auto *encoder = p_factory(desc.get())) {
+			profile_passes.push_back({ profile_next, false, profile_labels.is_empty() ? String() : profile_labels[profile_labels.size() - 1], p_stage });
+			profile_next += 2;
+			return encoder;
+		}
+	}
+	return p_factory(nullptr);
+}
+#endif
+
 MTL::BlitCommandEncoder *MDCommandBuffer::_ensure_blit_encoder() {
 	switch (type) {
 		case MDCommandBufferStateType::None:
@@ -510,7 +536,13 @@ MTL::BlitCommandEncoder *MDCommandBuffer::_ensure_blit_encoder() {
 	}
 
 	type = MDCommandBufferStateType::Blit;
+#ifdef DEBUG_ENABLED
+	blit.encoder = NS::RetainPtr(_profile_aux_encoder<MTL::BlitPassDescriptor>("blit", [this](MTL::BlitPassDescriptor *p_desc) {
+		return p_desc ? command_buffer()->blitCommandEncoder(p_desc) : command_buffer()->blitCommandEncoder();
+	}));
+#else
 	blit.encoder = NS::RetainPtr(command_buffer()->blitCommandEncoder());
+#endif
 	_fence_wait(blit.encoder.get());
 
 	return blit.encoder.get();
@@ -1708,7 +1740,7 @@ void MDCommandBuffer::_finish_pass_profile() {
 				const uint64_t start = timestamps[slot].timestamp;
 				const uint64_t end = timestamps[slot + 1].timestamp;
 				if (start && start != COUNTER_ERROR_VALUE && end != COUNTER_ERROR_VALUE && end > start) {
-					const char *name = pass.render ? (stage == 0 ? "vertex" : "fragment") : "compute";
+					const char *name = pass.render ? (stage == 0 ? "vertex" : "fragment") : pass.stage;
 					fprintf(stderr, "METAL_PASS cb=%.9f slot=%u stage=%s start=%llu duration=%llu label=%s\n", p_cb->GPUStartTime(), slot, name, (unsigned long long)start, (unsigned long long)(end - start), pass.label.utf8().get_data());
 				}
 			}
@@ -1717,7 +1749,7 @@ void MDCommandBuffer::_finish_pass_profile() {
 }
 
 MTL::ComputeCommandEncoder *MDCommandBuffer::_profile_compute_encoder() {
-	static const bool trace = OS::get_singleton()->get_environment("GODOT_MTL_RT_COUNTERS") == "1";
+	const bool trace = profile_trace_enabled();
 	profile_pending = false;
 	if ((!trace && !profile_active) || !_reserve_samples(2)) {
 		return nullptr;
@@ -1748,7 +1780,8 @@ void MDCommandBuffer::_profile_trace_encoder(uint32_t p_width, uint32_t p_height
 	profile_pending = false;
 	const uint32_t index = profile_next - 2;
 	auto samples = profile_samples;
-	command_buffer()->addCompletedHandler([samples, index, p_width, p_height](MTL::CommandBuffer *p_cb) {
+	const bool first = trace_segments.is_empty();
+	command_buffer()->addCompletedHandler([samples, index, p_width, p_height, first](MTL::CommandBuffer *p_cb) {
 		if (p_cb->status() != MTL::CommandBufferStatusCompleted) {
 			return;
 		}
@@ -1760,6 +1793,11 @@ void MDCommandBuffer::_profile_trace_encoder(uint32_t p_width, uint32_t p_height
 		const uint64_t start = pair[0].timestamp;
 		const uint64_t end = pair[1].timestamp;
 		if (start != COUNTER_ERROR_VALUE && end != COUNTER_ERROR_VALUE && end > start) {
+			if (first) {
+				fprintf(stderr, "METAL_RT_FIRST cb_ns=%llu-%llu slot=%u trace_ns=%llu-%llu\n",
+						(unsigned long long)(p_cb->GPUStartTime() * 1e9), (unsigned long long)(p_cb->GPUEndTime() * 1e9),
+						index, (unsigned long long)start, (unsigned long long)end);
+			}
 			fprintf(stderr, "METAL_RT_ENCODER size=%ux%u slot=%u start=%llu duration=%llu\n", p_width, p_height, index, (unsigned long long)start, (unsigned long long)(end - start));
 		}
 	});
@@ -2043,12 +2081,23 @@ void MDCommandBuffer::compute_dispatch_indirect(RDD::BufferID p_indirect_buffer,
 
 #pragma mark - Acceleration Structure Commands
 
+MTL::AccelerationStructureCommandEncoder *MDCommandBuffer::_acceleration_encoder(const char *p_stage) {
+#ifdef DEBUG_ENABLED
+	if (__builtin_available(macOS 13.0, iOS 16.0, tvOS 16.0, visionOS 1.0, *)) {
+		return _profile_aux_encoder<MTL::AccelerationStructurePassDescriptor>(p_stage, [this](MTL::AccelerationStructurePassDescriptor *p_desc) {
+			return p_desc ? command_buffer()->accelerationStructureCommandEncoder(p_desc) : command_buffer()->accelerationStructureCommandEncoder();
+		});
+	}
+#endif
+	return command_buffer()->accelerationStructureCommandEncoder();
+}
+
 void MDCommandBuffer::acceleration_structure_build(MDAccelerationStructure *p_acceleration_structure, MTL::Buffer *p_scratch_buffer) {
 	DEV_ASSERT(command_buffer() != nullptr);
 	end();
 
 	MTL::CommandBuffer *metal_command_buffer = command_buffer();
-	NS::SharedPtr<MTL::AccelerationStructureCommandEncoder> encoder = NS::RetainPtr(metal_command_buffer->accelerationStructureCommandEncoder());
+	NS::SharedPtr<MTL::AccelerationStructureCommandEncoder> encoder = NS::RetainPtr(_acceleration_encoder(p_acceleration_structure->type == MDAccelerationStructure::Type::BLAS ? "blas" : "tlas"));
 	const uint64_t generation = p_acceleration_structure->encode_build(encoder.get(), p_scratch_buffer);
 	encoder->endEncoding();
 	auto completion_state = p_acceleration_structure->completion_state;
@@ -2074,7 +2123,7 @@ void MDCommandBuffer::acceleration_structure_refit(MDAccelerationStructure *p_ac
 	if (type != MDCommandBufferStateType::AccelerationStructure) {
 		end();
 		type = MDCommandBufferStateType::AccelerationStructure;
-		refit.encoder = NS::RetainPtr(command_buffer()->accelerationStructureCommandEncoder());
+		refit.encoder = NS::RetainPtr(_acceleration_encoder("refit"));
 	}
 	p_acceleration_structure->encode_refit(refit.encoder.get(), p_scratch_buffer);
 
@@ -2088,7 +2137,7 @@ void MDCommandBuffer::acceleration_structure_compact(MDAccelerationStructure *p_
 	end();
 
 	MTL::CommandBuffer *metal_command_buffer = command_buffer();
-	NS::SharedPtr<MTL::AccelerationStructureCommandEncoder> encoder = NS::RetainPtr(metal_command_buffer->accelerationStructureCommandEncoder());
+	NS::SharedPtr<MTL::AccelerationStructureCommandEncoder> encoder = NS::RetainPtr(_acceleration_encoder("compact"));
 	const uint64_t generation = p_source->encode_compact_into(encoder.get(), p_destination);
 	encoder->endEncoding();
 	auto completion_state = p_destination->completion_state;

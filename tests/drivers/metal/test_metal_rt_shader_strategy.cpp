@@ -688,7 +688,18 @@ kernel void main0(constant spvDescriptorSetBuffer0& spvDescriptorSet0 [[buffer(0
 	std::string dedicated = "struct WavefrontDispatch\n{\n    uint bounce;\n    uint row;\n    uint rows;\n    uint pad2;\n};\n" + source;
 	dedicated.replace(dedicated.find(".paths[index]"), strlen(".paths[index]"), ".paths[path_index]");
 	dedicated.insert(dedicated.find("    if (("), "    uint path_index = (gl_GlobalInvocationID.y * image_size.x) + pixel.x;\n");
+	std::string compact = dedicated;
+	REQUIRE(MetalRTShaderLowering::make_native_secondary(compact, true, true));
+	const size_t packed = compact.find("kernel void godot_secondary(");
+	REQUIRE(packed < compact.find("kernel void main0("));
+	const std::string scheduled = compact.substr(packed, compact.find("kernel void main0(") - packed);
+	CHECK(scheduled.find("simd_prefix_exclusive_sum(live)") != std::string::npos);
+	CHECK(scheduled.find("threadgroup_barrier(") < scheduled.find("return;"));
+	CHECK(scheduled.find("gl_GlobalInvocationID.xy = live_pixels[slot]") < scheduled.find("uint p0 = gl_GlobalInvocationID.y"));
+	CHECK(scheduled.find("uint((*spvDescriptorSet0.m_741).paths[original_id.y * w + original_id.x].state != 0u)") != std::string::npos);
+	CHECK(scheduled.find("cutout && data.tied") != std::string::npos);
 	REQUIRE(MetalRTShaderLowering::make_native_secondary(dedicated, true));
+	CHECK(dedicated.find("live_pixels") == std::string::npos);
 	const size_t secondary = dedicated.find("kernel void godot_secondary(");
 	const size_t combined = dedicated.find("kernel void main0(");
 	REQUIRE(secondary < combined);
