@@ -112,6 +112,7 @@ protected:
 	double delta = 0.0;
 
 	static uint64_t frame;
+	bool frame_active = false;
 	static RendererCompositorRD *singleton;
 
 	BlitPipelines _get_blit_pipelines_for_format(RenderingDevice::FramebufferFormatID format);
@@ -144,6 +145,9 @@ public:
 	virtual void finalize() override;
 
 	_ALWAYS_INLINE_ virtual uint64_t get_frame_number() const override { return frame; }
+	// A scene query between draws may flush transforms before begin_frame().
+	// Those changes belong to the same draw as the next scene update.
+	_ALWAYS_INLINE_ uint64_t get_transform_frame_number() const { return frame_active ? frame : frame + 1; }
 	_ALWAYS_INLINE_ virtual double get_frame_delta_time() const override { return delta; }
 	_ALWAYS_INLINE_ virtual double get_total_time() const override { return time; }
 	_ALWAYS_INLINE_ virtual bool can_create_resources_async() const override { return true; }
