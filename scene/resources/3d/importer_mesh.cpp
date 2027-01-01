@@ -34,6 +34,7 @@
 #include "core/math/random_pcg.h"
 #include "core/object/class_db.h"
 #include "scene/resources/surface_tool.h"
+#include "servers/rendering/rendering_server.h"
 
 #ifndef PHYSICS_3D_DISABLED
 #include "core/math/convex_hull.h"
@@ -939,9 +940,27 @@ Ref<ImporterMesh> ImporterMesh::from_mesh(const Ref<Mesh> &p_mesh) {
 		if (surface_name.is_empty() && mat.is_valid()) {
 			surface_name = mat->get_name();
 		}
-		importer_mesh->add_surface(p_mesh->surface_get_primitive_type(surface_i), p_mesh->surface_get_arrays(surface_i),
-				p_mesh->surface_get_blend_shape_arrays(surface_i), p_mesh->surface_get_lods(surface_i),
-				mat, surface_name, p_mesh->surface_get_format(surface_i));
+		// ArrayMesh's three accessors each download the entire packed surface.
+		// Most runtime imports have neither blend shapes nor LODs yet. Decode
+		// the same packed bytes once and keep custom Mesh accessors intact.
+		if (array_mesh.is_valid()) {
+			RenderingServer *rs = RenderingServer::get_singleton();
+			const RenderingServerTypes::SurfaceData surface = rs->mesh_get_surface(array_mesh->get_rid(), surface_i);
+			Array arrays = rs->mesh_create_arrays_from_surface_data(surface);
+			TypedArray<Array> shapes;
+			Dictionary lods;
+			if (!surface.blend_shape_data.is_empty()) {
+				shapes = array_mesh->surface_get_blend_shape_arrays(surface_i);
+			}
+			if (!surface.lods.is_empty()) {
+				lods = array_mesh->surface_get_lods(surface_i);
+			}
+			importer_mesh->add_surface(p_mesh->surface_get_primitive_type(surface_i), arrays, shapes, lods, mat, surface_name, p_mesh->surface_get_format(surface_i));
+		} else {
+			importer_mesh->add_surface(p_mesh->surface_get_primitive_type(surface_i), p_mesh->surface_get_arrays(surface_i),
+					p_mesh->surface_get_blend_shape_arrays(surface_i), p_mesh->surface_get_lods(surface_i),
+					mat, surface_name, p_mesh->surface_get_format(surface_i));
+		}
 	}
 	// Merge metadata.
 	importer_mesh->merge_meta_from(*p_mesh);

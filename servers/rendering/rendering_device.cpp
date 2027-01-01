@@ -54,6 +54,17 @@
 #include "drivers/streamline/streamline_context.h"
 #endif
 
+#ifdef DEBUG_ENABLED
+#include <cstdio>
+
+// Use the same clock as Time.get_ticks_usec() and Metal submission timings.
+// Transfer fences may include work already counted in a texture's interval.
+static bool profile_transfers() {
+	static const bool enabled = OS::get_singleton()->get_environment("GODOT_RD_UPLOAD_TIMES") == "1";
+	return enabled;
+}
+#endif
+
 #define FORCE_SEPARATE_PRESENT_QUEUE 0
 #define PRINT_FRAMEBUFFER_FORMAT 0
 
@@ -1578,7 +1589,16 @@ Vector<uint8_t> RenderingDevice::buffer_get_data(RID p_buffer, uint32_t p_offset
 	draw_graph.add_buffer_get_data(buffer->driver_id, buffer->draw_tracker, tmp_buffer, region);
 
 	// Flush everything so memory can be safely mapped.
+#ifdef DEBUG_ENABLED
+	const uint64_t start = profile_transfers() ? OS::get_singleton()->get_ticks_usec() : 0;
+#endif
 	_flush_and_stall_for_all_frames();
+#ifdef DEBUG_ENABLED
+	if (profile_transfers()) {
+		std::fprintf(stderr, "RD_READBACK start_us=%llu elapsed_us=%llu kind=buffer\n",
+				(unsigned long long)start, (unsigned long long)(OS::get_singleton()->get_ticks_usec() - start));
+	}
+#endif
 
 	uint8_t *buffer_mem = driver->buffer_map(tmp_buffer);
 	ERR_FAIL_NULL_V(buffer_mem, Vector<uint8_t>());
@@ -1595,6 +1615,82 @@ Vector<uint8_t> RenderingDevice::buffer_get_data(RID p_buffer, uint32_t p_offset
 	driver->buffer_free(tmp_buffer);
 
 	return buffer_data;
+}
+
+Error RenderingDevice::buffers_get_data(Span<BufferReadback> p_requests) {
+	ERR_RENDER_THREAD_GUARD_V(ERR_UNAVAILABLE);
+	if (p_requests.is_empty()) {
+		return OK;
+	}
+
+	// Validate the entire batch before recording any copy. Keep a tight bound on
+	// temporary memory and fall back to the ordinary reads for oversized meshes.
+	constexpr uint64_t max_batch = 4 * 1024 * 1024;
+	uint64_t bytes = 0;
+	struct Copy {
+		Buffer *source;
+		uint32_t size;
+		uint64_t offset;
+	};
+	LocalVector<Copy> copies;
+	for (const BufferReadback &request : p_requests) {
+		Buffer *buffer = _get_buffer_from_owner(request.buffer);
+		ERR_FAIL_NULL_V(buffer, ERR_INVALID_PARAMETER);
+		ERR_FAIL_NULL_V(request.data, ERR_INVALID_PARAMETER);
+		copies.push_back({ buffer, buffer->size, bytes });
+		bytes += (uint64_t(buffer->size) + 3) & ~uint64_t(3);
+	}
+
+	// The current validation covers Metal's copy alignment and queue ordering.
+	static const bool enabled = OS::get_singleton()->get_environment("GODOT_MTL_BATCH_READBACK") != "0";
+	RDD::BufferID staging;
+	if (enabled && p_requests.size() > 1 && bytes <= max_batch && driver->get_api_name() == "Metal") {
+		staging = driver->buffer_create(bytes, RDD::BUFFER_USAGE_TRANSFER_TO_BIT, RDD::MEMORY_ALLOCATION_TYPE_CPU, frames_drawn);
+	}
+	if (!staging) {
+		for (uint32_t i = 0; i < copies.size(); i++) {
+			const BufferReadback &request = p_requests[i];
+			*request.data = buffer_get_data(request.buffer);
+			ERR_FAIL_COND_V(request.data->size() != copies[i].size, ERR_CANT_ACQUIRE_RESOURCE);
+		}
+		return OK;
+	}
+	for (const Copy &copy : copies) {
+		_check_transfer_worker_buffer(copy.source);
+		RDD::BufferCopyRegion region;
+		region.dst_offset = copy.offset;
+		region.size = copy.size;
+		draw_graph.add_buffer_get_data(copy.source->driver_id, copy.source->draw_tracker, staging, region);
+	}
+
+#ifdef DEBUG_ENABLED
+	const uint64_t start = profile_transfers() ? OS::get_singleton()->get_ticks_usec() : 0;
+#endif
+	_flush_and_stall_for_all_frames();
+#ifdef DEBUG_ENABLED
+	if (profile_transfers()) {
+		std::fprintf(stderr, "RD_READBACK start_us=%llu elapsed_us=%llu kind=batch count=%u bytes=%llu\n",
+				(unsigned long long)start, (unsigned long long)(OS::get_singleton()->get_ticks_usec() - start), copies.size(), (unsigned long long)bytes);
+	}
+#endif
+
+	const uint8_t *mapped = driver->buffer_map(staging);
+	if (!mapped) {
+		driver->buffer_free(staging);
+		return ERR_CANT_ACQUIRE_RESOURCE;
+	}
+	Error err = OK;
+	for (uint32_t i = 0; i < copies.size(); i++) {
+		const uint32_t size = copies[i].size;
+		err = p_requests[i].data->resize(size);
+		if (err != OK) {
+			break;
+		}
+		memcpy(p_requests[i].data->ptrw(), mapped + copies[i].offset, size);
+	}
+	driver->buffer_unmap(staging);
+	driver->buffer_free(staging);
+	return err;
 }
 
 Error RenderingDevice::buffer_get_data_async(RID p_buffer, const Callable &p_callback, uint32_t p_offset, uint32_t p_size) {
@@ -2402,7 +2498,17 @@ Error RenderingDevice::_texture_initialize(RID p_texture, uint32_t p_layer, cons
 	for (uint32_t pass = 0; pass < 2; pass++) {
 		const bool copy_pass = (pass == 1);
 		if (copy_pass) {
+#ifdef DEBUG_ENABLED
+			const uint64_t start = profile_transfers() ? OS::get_singleton()->get_ticks_usec() : 0;
+#endif
 			transfer_worker = _acquire_transfer_worker(staging_local_offset, required_align, staging_worker_offset);
+#ifdef DEBUG_ENABLED
+			if (profile_transfers()) {
+				std::fprintf(stderr, "RD_TEXTURE start_us=%llu acquire_us=%llu worker=%u bytes=%u staged=%u width=%u height=%u levels=%u layer=%u immediate=%d\n",
+						(unsigned long long)start, (unsigned long long)(OS::get_singleton()->get_ticks_usec() - start), transfer_worker->index,
+						(unsigned int)p_data.size(), staging_local_offset, texture->width, texture->height, texture->mipmaps, p_layer, int(p_immediate_flush));
+			}
+#endif
 			texture->transfer_worker_index = transfer_worker->index;
 
 			{
@@ -2994,7 +3100,16 @@ Vector<uint8_t> RenderingDevice::texture_get_data(RID p_texture, uint32_t p_laye
 		draw_graph.add_texture_get_data(tex->driver_id, tex->draw_tracker, tmp_buffer, copy_regions);
 
 		// Flush everything so memory can be safely mapped.
+#ifdef DEBUG_ENABLED
+		const uint64_t start = profile_transfers() ? OS::get_singleton()->get_ticks_usec() : 0;
+#endif
 		_flush_and_stall_for_all_frames();
+#ifdef DEBUG_ENABLED
+		if (profile_transfers()) {
+			std::fprintf(stderr, "RD_READBACK start_us=%llu elapsed_us=%llu kind=texture\n",
+					(unsigned long long)start, (unsigned long long)(OS::get_singleton()->get_ticks_usec() - start));
+		}
+#endif
 
 		const uint8_t *read_ptr = driver->buffer_map(tmp_buffer);
 		ERR_FAIL_NULL_V(read_ptr, Vector<uint8_t>());
@@ -7671,7 +7786,17 @@ void RenderingDevice::_end_transfer_worker(TransferWorker *p_transfer_worker) {
 }
 
 void RenderingDevice::_submit_transfer_worker(TransferWorker *p_transfer_worker, VectorView<RDD::SemaphoreID> p_signal_semaphores) {
+#ifdef DEBUG_ENABLED
+	const uint64_t start = profile_transfers() ? OS::get_singleton()->get_ticks_usec() : 0;
+#endif
 	driver->command_queue_execute_and_present(transfer_queue, {}, p_transfer_worker->command_buffer, p_signal_semaphores, p_transfer_worker->command_fence, {});
+#ifdef DEBUG_ENABLED
+	if (profile_transfers()) {
+		std::fprintf(stderr, "RD_TRANSFER_SUBMIT start_us=%llu elapsed_us=%llu worker=%u in_use=%u capacity=%u\n",
+				(unsigned long long)start, (unsigned long long)(OS::get_singleton()->get_ticks_usec() - start), p_transfer_worker->index,
+				p_transfer_worker->staging_buffer_size_in_use, p_transfer_worker->staging_buffer_size_allocated);
+	}
+#endif
 
 	for (uint32_t i = 0; i < p_signal_semaphores.size(); i++) {
 		// Indicate the frame should wait on these semaphores before executing the main command buffer.
@@ -7687,7 +7812,17 @@ void RenderingDevice::_submit_transfer_worker(TransferWorker *p_transfer_worker,
 }
 
 void RenderingDevice::_wait_for_transfer_worker(TransferWorker *p_transfer_worker) {
+#ifdef DEBUG_ENABLED
+	const uint64_t start = profile_transfers() ? OS::get_singleton()->get_ticks_usec() : 0;
+#endif
 	driver->fence_wait(p_transfer_worker->command_fence);
+#ifdef DEBUG_ENABLED
+	if (profile_transfers()) {
+		std::fprintf(stderr, "RD_TRANSFER_WAIT start_us=%llu elapsed_us=%llu worker=%u in_use=%u capacity=%u\n",
+				(unsigned long long)start, (unsigned long long)(OS::get_singleton()->get_ticks_usec() - start), p_transfer_worker->index,
+				p_transfer_worker->staging_buffer_size_in_use, p_transfer_worker->staging_buffer_size_allocated);
+	}
+#endif
 	driver->command_pool_reset(p_transfer_worker->command_pool);
 	p_transfer_worker->staging_buffer_size_in_use = 0;
 	p_transfer_worker->submitted = false;

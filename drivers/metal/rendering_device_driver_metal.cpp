@@ -1692,13 +1692,27 @@ RDD::UniformSetID RenderingDeviceDriverMetal::uniform_set_create(VectorView<Boun
 		}
 
 		if (!is_dynamic) {
-			set->arg_buffer = allocator->new_buffer(arg_buffer_data.size(), base_hazard_tracking | MTL::ResourceStorageModePrivate);
+			// Immutable argument bytes are complete before the set can be bound.
+			// On unified memory test writing them directly, without a blit and
+			// a synchronous copy-queue wait before presenting each frame.
+			static const bool direct_arguments = OS::get_singleton()->get_environment("GODOT_MTL_DIRECT_ARGUMENTS") == "1";
+			const bool direct = direct_arguments && device->hasUnifiedMemory();
+			if (direct) {
+				set->arg_buffer = allocator->new_buffer(arg_buffer_data.size(), base_hazard_tracking | MTL::ResourceStorageModeShared);
+			}
+			if (!direct || !set->arg_buffer.buffer) {
+				set->arg_buffer = allocator->new_buffer(arg_buffer_data.size(), base_hazard_tracking | MTL::ResourceStorageModePrivate);
+			}
 #if DEV_ENABLED
 			char label[64];
 			snprintf(label, sizeof(label), "Uniform Set %u", p_set_index);
 			set->arg_buffer.buffer->setLabel(NS::String::string(label, NS::UTF8StringEncoding));
 #endif
-			_copy_queue_copy_to_buffer(arg_buffer_data, set->arg_buffer.buffer.get());
+			if (direct && set->arg_buffer.buffer->storageMode() == MTL::StorageModeShared) {
+				memcpy(set->arg_buffer.buffer->contents(), arg_buffer_data.ptr(), arg_buffer_data.size());
+			} else {
+				_copy_queue_copy_to_buffer(arg_buffer_data, set->arg_buffer.buffer.get());
+			}
 		} else {
 			// Store the arg buffer data for dynamic uniform sets.
 			// It will be copied and updated at bind time.
@@ -3313,8 +3327,18 @@ void RenderingDeviceDriverMetal::_copy_queue_flush() {
 
 	copy_queue_blit_encoder.get()->endEncoding();
 	copy_queue_blit_encoder.reset();
+#ifdef DEBUG_ENABLED
+	static const bool profile = OS::get_singleton()->get_environment("GODOT_RD_UPLOAD_TIMES") == "1";
+	const uint64_t start = profile ? OS::get_singleton()->get_ticks_usec() : 0;
+#endif
 	copy_queue_command_buffer.get()->commit();
 	copy_queue_command_buffer.get()->waitUntilCompleted();
+#ifdef DEBUG_ENABLED
+	if (profile) {
+		fprintf(stderr, "METAL_ARGUMENT_COPY start_us=%llu elapsed_us=%llu bytes=%llu\n",
+				(unsigned long long)start, (unsigned long long)(OS::get_singleton()->get_ticks_usec() - start), (unsigned long long)copy_queue_buffer_offset);
+	}
+#endif
 	copy_queue_command_buffer.reset();
 	copy_queue_buffer_offset = 0;
 }

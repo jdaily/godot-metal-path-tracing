@@ -290,7 +290,26 @@ void RenderingDeviceDriverMetal::_submit_trace_segments(Span<NS::SharedPtr<MTL::
 }
 
 void RenderingDeviceDriverMetal::_commit(MDCommandBuffer *p_cmd_buffer) {
-	_submit_trace_segments(p_cmd_buffer->get_trace_segments());
+	const auto &segments = p_cmd_buffer->get_trace_segments();
+	// A pre-presentation wait ends before the last strip and screen pass.
+	// Correlate their GPU spans with the next prefix on the same uptime
+	// clock. Only install callbacks when explicitly profiling the tail.
+	static const bool profile_tail = OS::get_singleton()->get_environment("GODOT_MTL_RT_TAIL_TIMES") == "1";
+	if (profile_tail && segments.size() == 1) {
+		const uint64_t stamp = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+		auto record = [stamp](MTL::CommandBuffer *p_buffer, const char *p_kind) {
+			p_buffer->addCompletedHandler([stamp, p_kind](MTL::CommandBuffer *p_completed) {
+				std::fprintf(stderr, "METAL_RT_TAIL commit_ns=%llu kind=%s gpu_ns=%llu-%llu\n",
+						(unsigned long long)stamp, p_kind, (unsigned long long)(p_completed->GPUStartTime() * 1e9),
+						(unsigned long long)(p_completed->GPUEndTime() * 1e9));
+			});
+		};
+		record(segments[0].get(), "strip");
+		if (MTL::CommandBuffer *trailing = p_cmd_buffer->get_command_buffer()) {
+			record(trailing, "trailing");
+		}
+	}
+	_submit_trace_segments(segments);
 	if (MTL::CommandBuffer *cb = p_cmd_buffer->get_command_buffer()) {
 		cb->addCompletedHandler(error_handler);
 	}
