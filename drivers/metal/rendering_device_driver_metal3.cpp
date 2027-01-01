@@ -37,6 +37,7 @@
 #include "drivers/metal/rendering_context_driver_metal.h"
 
 #include <Block.h>
+#include <cstdio>
 
 namespace MTL3 {
 
@@ -215,6 +216,8 @@ void RenderingDeviceDriverMetal::command_buffer_prepare_for_swap_chain(CommandBu
 	}();
 	(void)reported;
 #endif
+	static const bool profile = OS::get_singleton()->get_environment("GODOT_MTL_RT_SUBMISSION_TIMES") == "1";
+	const uint64_t begin = profile ? OS::get_singleton()->get_ticks_usec() : 0;
 	// Mirror end_segment() before the early submission. Internal uploads
 	// use a separate queue and must be visible to the trace first.
 	{
@@ -227,8 +230,22 @@ void RenderingDeviceDriverMetal::command_buffer_prepare_for_swap_chain(CommandBu
 	for (const auto &segment : prefix) {
 		progress.track(segment.get());
 	}
+	const uint64_t prepared = profile ? OS::get_singleton()->get_ticks_usec() : 0;
 	_submit_trace_segments(prefix);
+	const uint64_t submitted = profile ? OS::get_singleton()->get_ticks_usec() : 0;
 	progress.wait();
+	if (profile) {
+		// The existing fence makes all prefix timestamps available here.
+		// Do not add completion handlers or serialize the trailing strip.
+		const uint64_t finished = OS::get_singleton()->get_ticks_usec();
+		String intervals;
+		for (const auto &segment : prefix) {
+			intervals += " " + String::num_uint64(uint64_t(segment->GPUStartTime() * 1e9)) + "-" + String::num_uint64(uint64_t(segment->GPUEndTime() * 1e9));
+		}
+		std::fprintf(stderr, "METAL_RT_SUBMISSION start_us=%llu prepare_us=%llu submit_us=%llu wait_us=%llu strips=%u gpu_ns=%s\n",
+				(unsigned long long)begin, (unsigned long long)(prepared - begin), (unsigned long long)(submitted - prepared),
+				(unsigned long long)(finished - submitted), (unsigned)prefix.size(), intervals.utf8().get_data());
+	}
 	// Leave the last strip and the trailing commands in the normal chain.
 	commands->retain_last_trace_segment();
 }
