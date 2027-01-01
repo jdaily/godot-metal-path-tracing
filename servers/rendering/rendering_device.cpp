@@ -310,24 +310,27 @@ RID RenderingDevice::shader_create_from_spirv(const Vector<ShaderStageSPIRVData>
 /**** ACCELERATION STRUCTURE ****/
 /********************************/
 
-Error RenderingDevice::_acceleration_structure_scratch_buffer_create(AccelerationStructure *p_acceleration_structure) {
-	uint64_t scratch_size = driver->acceleration_structure_get_scratch_size_bytes(p_acceleration_structure->driver_id);
+Error RenderingDevice::_acceleration_structure_scratch_buffer_create(AccelerationStructure *p_acceleration_structure, bool p_update) {
+	const uint32_t scratch_size = p_update ? driver->blas_update_scratch_size(p_acceleration_structure->driver_id) : driver->acceleration_structure_get_scratch_size_bytes(p_acceleration_structure->driver_id);
 
 	if (p_acceleration_structure->scratch_buffer) {
 		uint64_t scratch_buffer_size = driver->buffer_get_allocation_size(p_acceleration_structure->scratch_buffer);
-		if (scratch_buffer_size < scratch_size) {
+		if (p_acceleration_structure->scratch_capacity < scratch_size) {
 			Buffer to_dispose = Buffer();
 			to_dispose.driver_id = p_acceleration_structure->scratch_buffer;
 			DEV_ASSERT(scratch_buffer_size <= UINT32_MAX);
 			to_dispose.size = scratch_buffer_size;
 			frames[frame].buffers_to_dispose_of.push_back(to_dispose);
 			p_acceleration_structure->scratch_buffer = RDD::BufferID();
+			p_acceleration_structure->scratch_capacity = 0;
+			frames_pending_resources_for_processing = uint32_t(frames.size());
 		}
 	}
 
 	if (!p_acceleration_structure->scratch_buffer) {
 		p_acceleration_structure->scratch_buffer = driver->buffer_create(scratch_size, RDD::BUFFER_USAGE_STORAGE_BIT | RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT, RDD::MEMORY_ALLOCATION_TYPE_GPU, frames_drawn);
 		ERR_FAIL_COND_V(!p_acceleration_structure->scratch_buffer, ERR_CANT_CREATE);
+		p_acceleration_structure->scratch_capacity = scratch_size;
 
 		// Account for the same allocation size used at disposal. Metal rounds
 		// small scratch buffers up to the device allocation granularity.
@@ -556,6 +559,13 @@ bool RenderingDevice::acceleration_structure_is_valid(RID p_acceleration_structu
 	return acceleration_structure_owner.owns(p_acceleration_structure);
 }
 
+bool RenderingDevice::acceleration_structure_is_built(RID p_acceleration_structure) {
+	_THREAD_SAFE_METHOD_
+
+	const AccelerationStructure *as = acceleration_structure_owner.get_or_null(p_acceleration_structure);
+	return as && !as->invalidated;
+}
+
 Error RenderingDevice::blas_build(RID p_blas) {
 	ERR_RENDER_THREAD_GUARD_V(ERR_UNAVAILABLE);
 
@@ -566,16 +576,45 @@ Error RenderingDevice::blas_build(RID p_blas) {
 	AccelerationStructure *blas = acceleration_structure_owner.get_or_null(p_blas);
 	ERR_FAIL_NULL_V_MSG(blas, ERR_INVALID_PARAMETER, "BLAS argument is not valid.");
 
-	Error err = _acceleration_structure_scratch_buffer_create(blas);
-	ERR_FAIL_COND_V(err != OK, err);
+	// The graph stores the ID by value. Keep the shared buffer on the
+	// current frame's disposal list even if the BLAS itself is freed.
+	RDD::BufferID shared;
+	const uint32_t size = driver->blas_shared_build_scratch_size(blas->driver_id);
+	if (size) {
+		Frame &current = frames[frame];
+		if (const RDD::BufferID *existing = current.blas_build_scratch.getptr(size)) {
+			shared = *existing;
+		} else {
+			shared = driver->buffer_create(size, RDD::BUFFER_USAGE_STORAGE_BIT | RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT, RDD::MEMORY_ALLOCATION_TYPE_GPU, frames_drawn);
+			if (shared) {
+				const uint64_t bytes = driver->buffer_get_allocation_size(shared);
+				if (bytes <= UINT32_MAX) {
+					Buffer pending;
+					pending.driver_id = shared;
+					pending.size = uint32_t(bytes);
+					current.buffers_to_dispose_of.push_back(pending);
+					current.blas_build_scratch.insert(size, shared);
+					buffer_memory.add(bytes);
+					frames_pending_resources_for_processing = uint32_t(frames.size());
+				} else {
+					driver->buffer_free(shared);
+					shared = RDD::BufferID();
+				}
+			}
+		}
+	}
+	if (!shared) {
+		Error err = _acceleration_structure_scratch_buffer_create(blas);
+		ERR_FAIL_COND_V(err != OK, err);
+	}
 
-	draw_graph.add_blas_build(blas->driver_id, blas->scratch_buffer, blas->draw_tracker, blas->draw_trackers);
+	draw_graph.add_blas_build(blas->driver_id, shared ? shared : blas->scratch_buffer, blas->draw_tracker, blas->draw_trackers);
 
 	// The graph records the buffer ID by value. Retire it only after this
 	// frame's fence, even if the BLAS is rebuilt, compacted or freed first.
-	// Each concurrent build gets its own allocation. The next build will
+	// On the private path each build has its own allocation. Rebuilds
 	// acquire fresh scratch, while refittable structures keep theirs.
-	if (driver->blas_uses_transient_scratch(blas->driver_id)) {
+	if (!shared && driver->blas_uses_transient_scratch(blas->driver_id)) {
 		const uint64_t bytes = driver->buffer_get_allocation_size(blas->scratch_buffer);
 		if (bytes <= UINT32_MAX) {
 			Buffer pending;
@@ -583,6 +622,7 @@ Error RenderingDevice::blas_build(RID p_blas) {
 			pending.size = uint32_t(bytes);
 			frames[frame].buffers_to_dispose_of.push_back(pending);
 			blas->scratch_buffer = RDD::BufferID();
+			blas->scratch_capacity = 0;
 			frames_pending_resources_for_processing = uint32_t(frames.size());
 		}
 	}
@@ -603,7 +643,7 @@ Error RenderingDevice::blas_update(RID p_blas) {
 	AccelerationStructure *blas = acceleration_structure_owner.get_or_null(p_blas);
 	ERR_FAIL_NULL_V_MSG(blas, ERR_INVALID_PARAMETER, "BLAS argument is not valid.");
 
-	Error err = _acceleration_structure_scratch_buffer_create(blas);
+	Error err = _acceleration_structure_scratch_buffer_create(blas, true);
 	ERR_FAIL_COND_V(err != OK, err);
 
 	draw_graph.add_blas_update(blas->driver_id, blas->scratch_buffer, blas->draw_tracker, blas->draw_trackers);
@@ -8659,6 +8699,7 @@ void RenderingDevice::_free_pending_resources(int p_frame) {
 	}
 
 	// Buffers.
+	frames[p_frame].blas_build_scratch.clear();
 	while (frames[p_frame].buffers_to_dispose_of.front()) {
 		Buffer &buffer = frames[p_frame].buffers_to_dispose_of.front()->get();
 		driver->buffer_free(buffer.driver_id);

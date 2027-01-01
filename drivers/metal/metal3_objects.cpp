@@ -153,6 +153,13 @@ static bool profile_trace_enabled() {
 	return enabled;
 }
 
+static uint32_t profile_capacity(bool p_initial) {
+	// Extra slots are only useful during scene loading. Keep the normal
+	// profiler footprint for later strips and uninstrumented runs.
+	static const bool extended = OS::get_singleton()->get_environment("GODOT_MTL_RT_BUILD_COUNTERS") == "1";
+	return p_initial && extended && profile_trace_enabled() ? 4096 : 512;
+}
+
 static bool profile_passes_enabled() {
 	static const bool enabled = OS::get_singleton()->get_environment("GODOT_MTL_PASS_COUNTERS") == "1";
 	return enabled;
@@ -309,6 +316,8 @@ void MDCommandBuffer::_commit() {
 	commandBuffer.reset();
 	trace_invocations = 0;
 	trace_segments.clear();
+	blas_builds = 0;
+	build_segment = false;
 	state_begin = false;
 }
 
@@ -499,7 +508,7 @@ template <typename Descriptor, typename Factory>
 auto MDCommandBuffer::_profile_aux_encoder(const char *p_stage, Factory p_factory) {
 	// Loading a large scene can record thousands of geometry builds.
 	// Bound their samples so the first trace and later passes still fit.
-	if (profile_active && profile_trace_enabled() && profile_next < 320 && _reserve_samples(2)) {
+	if (profile_active && profile_trace_enabled() && profile_next + 2 <= profile_capacity(trace_segments.is_empty()) - 192 && _reserve_samples(2)) {
 		auto desc = NS::TransferPtr(Descriptor::alloc()->init());
 		auto *attachment = desc->sampleBufferAttachments()->object(0);
 		attachment->setSampleBuffer(profile_samples.get());
@@ -1682,7 +1691,7 @@ void MDCommandBuffer::ComputeState::end_encoding() {
 
 #ifdef DEBUG_ENABLED
 bool MDCommandBuffer::_reserve_samples(uint32_t p_count) {
-	constexpr uint32_t capacity = 512;
+	const uint32_t capacity = profile_capacity(trace_segments.is_empty());
 	if (profile_unavailable) {
 		return false;
 	}
@@ -1950,7 +1959,7 @@ void MDCommandBuffer::_profile_trace_encoder(uint32_t p_width, uint32_t p_height
 	profile_pending = false;
 	const uint32_t index = profile_next - 2;
 	auto samples = profile_samples;
-	const bool first = trace_segments.is_empty();
+	const bool first = trace_segments.size() == (build_segment ? 1u : 0u);
 	command_buffer()->addCompletedHandler([samples, index, p_width, p_height, first](MTL::CommandBuffer *p_cb) {
 		if (p_cb->status() != MTL::CommandBufferStatusCompleted) {
 			return;
@@ -1978,7 +1987,7 @@ void MDCommandBuffer::_segment_trace_work() {
 	// Native resource tracking orders dependent encoders on this queue.
 	// Keep explicit level fences and cross-queue events on their existing path.
 	// Limit outstanding buffers so recording cannot exhaust the queue pool.
-	if (sync_mode != RDM::SyncMode::HazardTracking || trace_segments.size() >= 16) {
+	if (sync_mode != RDM::SyncMode::HazardTracking || trace_segments.size() >= 16u + uint32_t(build_segment)) {
 		return;
 	}
 	static const bool enabled = OS::get_singleton()->get_environment("GODOT_MTL_RT_WAVEFRONT") != "0" &&
@@ -2009,6 +2018,19 @@ void MDCommandBuffer::_segment_trace_work() {
 	for (const auto &label : command_labels) {
 		command_buffer()->pushDebugGroup(label.get());
 	}
+}
+
+void MDCommandBuffer::begin_raytracing_pass() {
+	// Separate setup (uploads, BLAS and TLAS) from the first shader's
+	// indirect resources. Keep queue ordering, the submission window and
+	// frame fence. Never split a live encoder or a refit-only steady frame.
+	static const bool split = OS::get_singleton()->get_environment("GODOT_MTL_RT_SPLIT_BUILD") == "1";
+	if (split && blas_builds && trace_segments.is_empty() && !trace_invocations && commandBuffer) {
+		end();
+		_segment_trace_work();
+		build_segment = !trace_segments.is_empty();
+	}
+	compute_begin_pass();
 }
 
 void MDCommandBuffer::compute_begin_pass() {
@@ -2290,6 +2312,9 @@ void MDCommandBuffer::acceleration_structure_build(MDAccelerationStructure *p_ac
 	MTL::CommandBuffer *metal_command_buffer = command_buffer();
 	NS::SharedPtr<MTL::AccelerationStructureCommandEncoder> encoder = NS::RetainPtr(_acceleration_encoder(p_acceleration_structure->type == MDAccelerationStructure::Type::BLAS ? "blas" : "tlas"));
 	const uint64_t generation = p_acceleration_structure->encode_build(encoder.get(), p_scratch_buffer);
+	if (p_acceleration_structure->type == MDAccelerationStructure::Type::BLAS) {
+		blas_builds++;
+	}
 	encoder->endEncoding();
 	auto completion_state = p_acceleration_structure->completion_state;
 	metal_command_buffer->addCompletedHandler([completion_state, generation](MTL::CommandBuffer *p_command_buffer) {

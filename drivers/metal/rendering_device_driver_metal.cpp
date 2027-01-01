@@ -2783,6 +2783,38 @@ bool RenderingDeviceDriverMetal::blas_uses_transient_scratch(AccelerationStructu
 	return blas->uses_transient_scratch();
 }
 
+uint32_t RenderingDeviceDriverMetal::blas_shared_build_scratch_size(AccelerationStructureID p_blas) const {
+	// Metal 3 uses a separate encoder per build and tracked private buffers
+	// on this path. Explicit barriers do not describe scratch dependencies.
+	static const bool enabled = OS::get_singleton()->get_environment("GODOT_MTL_RT_SHARED_SCRATCH") == "1";
+	if (!enabled || sync_mode != HazardTracking) {
+		return 0;
+	}
+	const MDAccelerationStructure *blas = (const MDAccelerationStructure *)p_blas.id;
+	ERR_FAIL_NULL_V(blas, 0);
+	// Limit rounding and keep oversized, infrequent builds on their own path.
+	if (!blas->build_scratch_size || blas->build_scratch_size > (4u << 20)) {
+		return 0;
+	}
+	return Math::next_power_of_2(uint32_t(blas->build_scratch_size));
+}
+
+uint32_t RenderingDeviceDriverMetal::blas_update_scratch_size(AccelerationStructureID p_blas) {
+	const MDAccelerationStructure *blas = (const MDAccelerationStructure *)p_blas.id;
+	ERR_FAIL_NULL_V(blas, 0);
+	if (blas_shared_build_scratch_size(p_blas) && blas->refit_scratch_size) {
+#ifdef MACOS_ENABLED
+		// The 15.2-15.3 workaround encodes a full build in place of refit.
+		const uint32_t os = device_properties->os_version;
+		if (os >= 15'02'00 && os < 15'04'00) {
+			return uint32_t(blas->build_scratch_size);
+		}
+#endif
+		return uint32_t(blas->refit_scratch_size);
+	}
+	return acceleration_structure_get_scratch_size_bytes(p_blas);
+}
+
 uint32_t RenderingDeviceDriverMetal::acceleration_structure_get_scratch_size_bytes(AccelerationStructureID p_acceleration_structure) {
 	const MDAccelerationStructure *accel_info = (const MDAccelerationStructure *)p_acceleration_structure.id;
 	ERR_FAIL_NULL_V_MSG(accel_info, 0, "Metal acceleration structure input parameter is not valid.");
@@ -2933,8 +2965,7 @@ void RenderingDeviceDriverMetal::command_update_blas(CommandBufferID p_cmd_buffe
 #ifdef MACOS_ENABLED
 	// macOS 15.2-15.3 can drop geometry from refit acceleration structures;
 	// Blender's Apple-maintained Cycles backend carries the same substitution
-	// of a full rebuild. Scratch allocations already cover both paths because
-	// required_scratch_size() takes the build/refit maximum for updatable AS.
+	// of a full rebuild. Keep blas_update_scratch_size() in sync with this test.
 	const uint32_t os = device_properties->os_version;
 	if (os >= 15'02'00 && os < 15'04'00) {
 		ERR_FAIL_COND_MSG(scratch_buffer->buffer->length() < accel_info->build_scratch_size, "Metal BLAS scratch buffer is too small for the macOS 15.2-15.3 refit-as-build workaround.");

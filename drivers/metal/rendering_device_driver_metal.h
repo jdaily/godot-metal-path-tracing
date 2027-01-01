@@ -537,6 +537,8 @@ public:
 	virtual void acceleration_structure_free(AccelerationStructureID p_acceleration_structure) override final;
 	virtual uint32_t acceleration_structure_get_scratch_size_bytes(AccelerationStructureID p_acceleration_structure) override final;
 	virtual bool blas_uses_transient_scratch(AccelerationStructureID p_blas) const override final;
+	virtual uint32_t blas_shared_build_scratch_size(AccelerationStructureID p_blas) const override final;
+	virtual uint32_t blas_update_scratch_size(AccelerationStructureID p_blas) override final;
 	virtual uint64_t acceleration_structure_get_compacted_size(AccelerationStructureID p_acceleration_structure) override final;
 	virtual uint64_t acceleration_structure_get_allocated_size(AccelerationStructureID p_acceleration_structure) override final;
 	virtual bool acceleration_structure_is_compaction_complete(AccelerationStructureID p_acceleration_structure) override final;

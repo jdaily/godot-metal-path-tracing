@@ -1354,6 +1354,7 @@ private:
 
 		// Scratch buffer used during build, owned by the AS.
 		RDD::BufferID scratch_buffer;
+		uint32_t scratch_capacity = 0;
 
 		// --- Bottom Level ---
 		Vector<RDG::ResourceTracker *> draw_trackers;
@@ -1372,7 +1373,7 @@ private:
 		LocalVector<InstanceBuffer> instance_buffers;
 	};
 
-	Error _acceleration_structure_scratch_buffer_create(AccelerationStructure *p_acceleration_structure);
+	Error _acceleration_structure_scratch_buffer_create(AccelerationStructure *p_acceleration_structure, bool p_update = false);
 	void _blas_remove_tlas_dependencies(AccelerationStructure *p_blas, RID p_blas_id);
 	void _tlas_remove_blas_dependencies(AccelerationStructure *p_tlas, RID p_tlas_id);
 
@@ -1425,6 +1426,8 @@ public:
 	RID blas_create(Span<AccelerationStructureGeometry> p_geometries, BitField<AccelerationStructureFlagBits> p_flags);
 	RID tlas_create(uint32_t p_max_instance_count, BitField<AccelerationStructureFlagBits> p_flags);
 	bool acceleration_structure_is_valid(RID p_acceleration_structure) const;
+	// An owned RID can still require rebuilding after a BLAS refit.
+	bool acceleration_structure_is_built(RID p_acceleration_structure);
 
 	// BLAS compaction. A BLAS created with ACCELERATION_STRUCTURE_ALLOW_COMPACTION_BIT
 	// reports a nonzero compacted size once its build has completed on the GPU;
@@ -1853,6 +1856,8 @@ private:
 	struct Frame {
 		// List in usage order, from last to free to first to free.
 		List<Buffer> buffers_to_dispose_of;
+		// Non-owning. These IDs are already on this frame's disposal list.
+		HashMap<uint32_t, RDD::BufferID> blas_build_scratch;
 		List<Texture> textures_to_dispose_of;
 		List<Framebuffer> framebuffers_to_dispose_of;
 		List<RDD::SamplerID> samplers_to_dispose_of;

@@ -87,6 +87,7 @@ protected:
 
 public:
 	Error initialize(uint32_t p_device_index, uint32_t p_frame_count) override;
+	void command_begin_raytracing_pass(CommandBufferID p_cmd_buffer) override;
 
 	FenceID fence_create() override;
 	Error fence_wait(FenceID p_fence) override;

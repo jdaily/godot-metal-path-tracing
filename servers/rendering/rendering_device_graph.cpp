@@ -1163,7 +1163,7 @@ void RenderingDeviceGraph::_run_render_commands(int32_t p_level, const RecordedC
 				const RecordedRaytracingListCommand *raytracing_list_command = reinterpret_cast<const RecordedRaytracingListCommand *>(command);
 				// Metal lowers ray queries to compute. Scope the encoder to the list,
 				// including lists with multiple dispatches or no trace instructions.
-				driver->command_begin_compute_pass(r_command_buffer);
+				driver->command_begin_raytracing_pass(r_command_buffer);
 				_run_raytracing_list_command(r_command_buffer, raytracing_list_command->instruction_data(), raytracing_list_command->instruction_data_size);
 				driver->command_end_compute_pass(r_command_buffer);
 			} break;

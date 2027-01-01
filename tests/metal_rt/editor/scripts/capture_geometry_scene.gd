@@ -8,6 +8,7 @@ const INITIAL_BEAUTY_FRAME := 120
 const INITIAL_INSTANCE_FRAME := 145
 const INITIAL_PRIMITIVE_FRAME := 170
 const MUTATION_FRAME := 190
+const REFIT_FRAMES := 16
 const RESTORE_VISIBILITY_FRAME := 205
 const MUTATED_BEAUTY_FRAME := 270
 const MUTATED_INSTANCE_FRAME := 295
@@ -70,6 +71,13 @@ func _process(_delta: float) -> void:
 		return
 	_configure_capture_camera()
 	capture_frame += 1
+	# Animate across the editor and the isolated capture viewport. A refit
+	# in either must invalidate the other's TLAS even with unchanged RIDs.
+	var step := capture_frame - MUTATION_FRAME
+	if step > 0 and step <= REFIT_FRAMES and OS.get_environment("GODOT_MRT_REFIT_SEQUENCE") == "1":
+		deformed_mesh_instance.set_blend_shape_value(0, 0.2 + 0.65 * float(step) / REFIT_FRAMES)
+		if step == REFIT_FRAMES:
+			print("METAL_RT_REFIT_SEQUENCE=", step)
 	if capture_frame == INITIAL_BEAUTY_FRAME:
 		_capture("initial_beauty")
 		environment.pathtracing_debug_mode = Environment.RT_DEBUG_INSTANCE_ID

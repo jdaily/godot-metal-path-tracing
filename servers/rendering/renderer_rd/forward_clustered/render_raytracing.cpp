@@ -116,9 +116,10 @@ RTViewportState *RenderRaytracing::_get_viewport_state(const RenderDataRD *p_ren
 }
 
 RID RTViewportState::get_query_tlas() {
-	if (query_ready) {
+	if (query_ready && RD::get_singleton()->acceleration_structure_is_built(query_tlas)) {
 		return query_tlas;
 	}
+	query_ready = false;
 	const LocalVector<RD::AccelerationStructureInstance> query = rt_query_instances(tlas_built_instances);
 	if (query.is_empty() || query.size() == tlas_built_instances.size()) {
 		return tlas;
@@ -2145,12 +2146,14 @@ void RenderRaytracing::build_acceleration_structures(RTViewportState *p_state, c
 	}
 
 	// A rebuilt or refit BLAS can change the geometry bounds the TLAS was built
-	// against, so the TLAS is only reusable when no BLAS changed either.
+	// against. Another viewport can refit a shared BLAS and invalidate our
+	// TLAS even if both of this viewport's dirty lists are empty.
 	bool reusable = p_state->tlas_built &&
 			!tlas_recreated &&
 			p_dirty_blas_list.is_empty() &&
 			p_dirty_blas_update_list.is_empty() &&
-			p_state->tlas_built_instances.size() == instances.size();
+			p_state->tlas_built_instances.size() == instances.size() &&
+			RD::get_singleton()->acceleration_structure_is_built(p_state->tlas);
 	if (reusable) {
 		for (uint32_t i = 0; i < instances.size(); i++) {
 			if (!_rt_instance_equal(p_state->tlas_built_instances[i], instances[i])) {

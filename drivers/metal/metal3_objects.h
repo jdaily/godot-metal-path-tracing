@@ -355,6 +355,8 @@ private:
 	LocalVector<NS::SharedPtr<MTL::CommandBuffer>> trace_segments;
 	LocalVector<NS::SharedPtr<NS::String>> command_labels;
 	uint64_t trace_invocations = 0;
+	uint32_t blas_builds = 0;
+	bool build_segment = false;
 	void _segment_trace_work();
 	bool state_begin = false;
 
@@ -629,7 +631,11 @@ public:
 	}
 
 	const LocalVector<NS::SharedPtr<MTL::CommandBuffer>> &get_trace_segments() const { return trace_segments; }
+	void begin_raytracing_pass();
+	bool has_build_segment() const { return build_segment; }
+	uint32_t get_blas_builds() const { return blas_builds; }
 	void retain_last_trace_segment() {
+		build_segment = false;
 		DEV_ASSERT(trace_segments.size() > 1);
 		trace_segments[0] = trace_segments[trace_segments.size() - 1];
 		trace_segments.resize(1);

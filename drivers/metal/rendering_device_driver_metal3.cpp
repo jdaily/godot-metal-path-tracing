@@ -211,10 +211,15 @@ static int64_t trace_pageins() {
 	return uint32_t(events.pageins);
 }
 
+void RenderingDeviceDriverMetal::command_begin_raytracing_pass(CommandBufferID p_cmd_buffer) {
+	MDCommandBuffer *commands = (MDCommandBuffer *)p_cmd_buffer.id;
+	commands->begin_raytracing_pass();
+}
+
 void RenderingDeviceDriverMetal::command_buffer_prepare_for_swap_chain(CommandBufferID p_cmd_buffer) {
 	MDCommandBuffer *commands = (MDCommandBuffer *)p_cmd_buffer.id;
 	const auto &segments = commands->get_trace_segments();
-	if (sync_mode != HazardTracking || segments.size() <= TRACE_SUBMISSION_WINDOW) {
+	if (sync_mode != HazardTracking || segments.size() <= TRACE_SUBMISSION_WINDOW + uint32_t(commands->has_build_segment())) {
 		return;
 	}
 
@@ -260,6 +265,11 @@ void RenderingDeviceDriverMetal::command_buffer_prepare_for_swap_chain(CommandBu
 		for (const auto &segment : prefix) {
 			intervals += " " + String::num_uint64(uint64_t(segment->GPUStartTime() * 1e9)) + "-" + String::num_uint64(uint64_t(segment->GPUEndTime() * 1e9));
 		}
+		if (commands->get_blas_builds()) {
+			std::fprintf(stderr, "METAL_RT_BUILD start_us=%llu builds=%u separate=%u allocated=%llu recommended=%llu\n",
+					(unsigned long long)begin, commands->get_blas_builds(), (unsigned)commands->has_build_segment(),
+					(unsigned long long)device->currentAllocatedSize(), (unsigned long long)device->recommendedMaxWorkingSetSize());
+		}
 		std::fprintf(stderr, "METAL_RT_SUBMISSION start_us=%llu prepare_us=%llu submit_us=%llu wait_us=%llu strips=%u gpu_ns=%s host_ns=%llu-%llu pageins=%lld\n",
 				(unsigned long long)begin, (unsigned long long)(prepared - begin), (unsigned long long)((submitted_ns - submit_begin_ns) / 1000),
 				(unsigned long long)((wait_end_ns - submitted_ns) / 1000), (unsigned)prefix.size(), intervals.utf8().get_data(),
@@ -295,7 +305,7 @@ void RenderingDeviceDriverMetal::_commit(MDCommandBuffer *p_cmd_buffer) {
 	// Correlate their GPU spans with the next prefix on the same uptime
 	// clock. Only install callbacks when explicitly profiling the tail.
 	static const bool profile_tail = OS::get_singleton()->get_environment("GODOT_MTL_RT_TAIL_TIMES") == "1";
-	if (profile_tail && segments.size() == 1) {
+	if (profile_tail && segments.size() == 1 && !p_cmd_buffer->has_build_segment()) {
 		const uint64_t stamp = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 		auto record = [stamp](MTL::CommandBuffer *p_buffer, const char *p_kind) {
 			p_buffer->addCompletedHandler([stamp, p_kind](MTL::CommandBuffer *p_completed) {

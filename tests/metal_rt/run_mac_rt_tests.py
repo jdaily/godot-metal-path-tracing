@@ -81,6 +81,8 @@ METAL_VALIDATION_FORBIDDEN_PATTERNS = (
     "Invalid device load",
     "Invalid device store",
     "Attempted to free invalid ID",
+    "Acceleration structure either has not been built yet",
+    "Uniforms were never supplied for set",
 )
 
 
@@ -638,6 +640,7 @@ def make_commands(
             "METAL_RT_EDITOR_ROUTE=compute_ray_query",
             "METAL_RT_SCENE_GEOMETRY=passed",
             "METAL_RT_MUTATION_SEQUENCE=passed",
+            "METAL_RT_REFIT_SEQUENCE=16",
             "METAL_RT_FIXTURE_REVISION=e1-geometry-v1",
         )
         material_markers = (
@@ -656,6 +659,7 @@ def make_commands(
                 environment={
                     **parity_environment,
                     "GODOT_MRT_FIXTURE": "e1_geometry",
+                    "GODOT_MRT_REFIT_SEQUENCE": "1",
                     "GODOT_MRT_CAPTURE_LABEL": "cold",
                     "GODOT_MTL_RT_INTERSECTOR": lane.intersector,
                     "GODOT_MTL_RT_WAVEFRONT": str(int(lane.wavefront)),
@@ -674,6 +678,7 @@ def make_commands(
                 environment={
                     **parity_environment,
                     "GODOT_MRT_FIXTURE": "e1_geometry",
+                    "GODOT_MRT_REFIT_SEQUENCE": "1",
                     "GODOT_MRT_CAPTURE_LABEL": "query",
                     "GODOT_MTL_RT_INTERSECTOR": "0",
                 },

@@ -734,6 +734,7 @@ public:
 	// ----- COMMANDS -----
 
 	virtual void command_begin_compute_pass(CommandBufferID p_cmd_buffer);
+	virtual void command_begin_raytracing_pass(CommandBufferID p_cmd_buffer) { command_begin_compute_pass(p_cmd_buffer); }
 	virtual void command_end_compute_pass(CommandBufferID p_cmd_buffer);
 
 	// Binding.
@@ -819,6 +820,11 @@ public:
 	// A transient build allocation belongs to the submitting frame once
 	// recorded. The driver must be able to rebuild with different scratch.
 	virtual bool blas_uses_transient_scratch(AccelerationStructureID p_blas) const { return false; }
+	// A nonzero size permits builds to reuse a frame-owned buffer of this
+	// size. The backend must order all accesses, including across encoders.
+	// Updates never share it: refits in one encoder may run concurrently.
+	virtual uint32_t blas_shared_build_scratch_size(AccelerationStructureID p_blas) const { return 0; }
+	virtual uint32_t blas_update_scratch_size(AccelerationStructureID p_blas) { return acceleration_structure_get_scratch_size_bytes(p_blas); }
 
 	// BLAS compaction (optional). Drivers without support keep the defaults; a
 	// zero compacted size disables compaction upstream.
