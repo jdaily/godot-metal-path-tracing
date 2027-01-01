@@ -686,7 +686,20 @@ uint32_t SceneShaderRaytracing::_register_slot(uint32_t /*p_shader_id*/, RID p_m
 			_bundle_resize_for_slots(kv.value);
 			kv.value.per_hg_states[failed_index] = HGState::Failed;
 		}
-		WARN_PRINT(vformat("RT: custom material source could not be translated; material slot %d will be excluded from path tracing until its shader changes.", failed_index));
+		const RendererRD::MaterialStorage::ShaderData *shader = material_storage->material_get_shader_data(p_material);
+		String source = shader && !shader->path.is_empty() ? shader->path : String("<generated shader>");
+		if (compute_scene_lane) {
+			// Slot numbers are local to a run. Include the first unsupported
+			// declaration to help identify shaders created without a path.
+			String globals = entry.fragment_globals.strip_edges();
+			if (globals.is_empty()) {
+				globals = entry.intersection_globals.strip_edges();
+			}
+			if (!globals.is_empty()) {
+				source += " (" + globals.get_slicec('\n', 0).get_slicec('(', 0).get_slicec('=', 0).strip_edges().left(96) + ")";
+			}
+		}
+		WARN_PRINT(vformat("RT: custom material source could not be translated; material slot %d will be excluded from path tracing until its shader changes. Source: %s", failed_index, source));
 		return failed_index;
 	}
 	// Empty custom HG source uses slot 0 (default).
@@ -760,7 +773,7 @@ bool SceneShaderRaytracing::_preprocess_shader(RID p_material, bool p_is_procedu
 	_finalize_uniforms_with_textures(r_entry, gen_code, uniform_sink, /*strip_intersection_globals=*/p_is_procedural);
 	if (compute_scene_lane) {
 		if (!r_entry.fragment_globals.strip_edges().is_empty()) {
-			WARN_PRINT_ONCE("RT: Metal material dispatch does not support stage-global custom helper functions. Inline the helper in fragment(), or guard it out of the RT shader path; the surface will be excluded until the shader source changes.");
+			WARN_PRINT_ONCE("RT: Metal material dispatch does not support fragment stage globals, including varyings and custom helpers. Inline the logic in fragment() or guard it out of the RT shader path. The surface will be excluded until the shader source changes.");
 			return false;
 		}
 		if (p_is_procedural && !r_entry.intersection_globals.strip_edges().is_empty()) {
