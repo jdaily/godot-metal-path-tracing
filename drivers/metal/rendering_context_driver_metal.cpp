@@ -38,6 +38,7 @@
 
 #include "modules/modules_enabled.gen.h" // For visionOS XR.
 
+#include <cstdio>
 #include <objc/message.h>
 #include <os/log.h>
 #include <os/signpost.h>
@@ -119,6 +120,11 @@ void RenderingContextDriverMetal::driver_free(RenderingDeviceDriver *p_driver) {
 	memdelete(p_driver);
 }
 
+static bool profile_present() {
+	static const bool enabled = OS::get_singleton()->get_environment("GODOT_MTL_RT_PRESENT_TIMES") == "1";
+	return enabled;
+}
+
 /// A framebuffer that defers drawable acquisition from a CAMetalLayer
 /// until the texture is actually needed (via get_texture).
 class API_AVAILABLE(macos(11.0), ios(14.0), tvos(14.0)) MDFrameBufferLayer final : public MDFrameBuffer {
@@ -126,6 +132,8 @@ class API_AVAILABLE(macos(11.0), ios(14.0), tvos(14.0)) MDFrameBufferLayer final
 	mutable CA::MetalDrawable *drawable = nullptr;
 
 public:
+	mutable uint64_t acquire_ns = 0;
+
 	MDFrameBufferLayer() {}
 	MDFrameBufferLayer(CA::MetalLayer *p_layer) :
 			layer(p_layer) {}
@@ -142,7 +150,11 @@ public:
 
 	CA::MetalDrawable *get_drawable() const {
 		if (drawable == nullptr) {
+			const uint64_t start = profile_present() ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0;
 			drawable = layer->nextDrawable();
+			if (start) {
+				acquire_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start;
+			}
 		}
 		return drawable;
 	}
@@ -264,6 +276,24 @@ public:
 		count--;
 		front = (front + 1) % frame_buffers.size();
 
+		if (profile_present()) {
+			// Report the whole enclosing command buffer separately from
+			// the display callback. Either callback may arrive first.
+			const uint64_t stamp = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+			std::fprintf(stderr, "METAL_RT_PRESENT ticket=%llu acquire_ns=%llu available=%d\n",
+					(unsigned long long)stamp, (unsigned long long)frame_buffer.acquire_ns, drawable != nullptr);
+			if (drawable) {
+				p_cmd_buffer->get_command_buffer()->addCompletedHandler([stamp](MTL::CommandBuffer *p_completed) {
+					std::fprintf(stderr, "METAL_RT_PRESENT ticket=%llu gpu_ns=%llu-%llu\n",
+							(unsigned long long)stamp, (unsigned long long)(p_completed->GPUStartTime() * 1e9),
+							(unsigned long long)(p_completed->GPUEndTime() * 1e9));
+				});
+				drawable->addPresentedHandler([stamp](MTL::Drawable *p_drawable) {
+					std::fprintf(stderr, "METAL_RT_PRESENT ticket=%llu presented_ns=%llu\n",
+							(unsigned long long)stamp, (unsigned long long)(p_drawable->presentedTime() * 1e9));
+				});
+			}
+		}
 		if (drawable != nullptr) {
 			if (vsync_mode != DisplayServerEnums::VSYNC_DISABLED) {
 				p_cmd_buffer->get_command_buffer()->presentDrawableAfterMinimumDuration(drawable, present_minimum_duration);
