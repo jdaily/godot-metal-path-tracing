@@ -38,6 +38,8 @@
 
 #include <Block.h>
 #include <cstdio>
+#include <mach/mach.h>
+#include <time.h>
 
 namespace MTL3 {
 
@@ -198,6 +200,17 @@ RDD::CommandQueueID RenderingDeviceDriverMetal::command_queue_create(CommandQueu
 	return CommandQueueID(1);
 }
 
+// CPU task page-ins include other threads and file mappings. They do not
+// count GPU faults. Only sample them when submission diagnostics are enabled.
+static int64_t trace_pageins() {
+	task_events_info_data_t events = {};
+	mach_msg_type_number_t count = TASK_EVENTS_INFO_COUNT;
+	if (task_info(mach_task_self(), TASK_EVENTS_INFO, reinterpret_cast<task_info_t>(&events), &count) != KERN_SUCCESS) {
+		return -1;
+	}
+	return uint32_t(events.pageins);
+}
+
 void RenderingDeviceDriverMetal::command_buffer_prepare_for_swap_chain(CommandBufferID p_cmd_buffer) {
 	MDCommandBuffer *commands = (MDCommandBuffer *)p_cmd_buffer.id;
 	const auto &segments = commands->get_trace_segments();
@@ -217,6 +230,7 @@ void RenderingDeviceDriverMetal::command_buffer_prepare_for_swap_chain(CommandBu
 	(void)reported;
 #endif
 	static const bool profile = OS::get_singleton()->get_environment("GODOT_MTL_RT_SUBMISSION_TIMES") == "1";
+	const int64_t pageins_before = profile ? trace_pageins() : -1;
 	const uint64_t begin = profile ? OS::get_singleton()->get_ticks_usec() : 0;
 	// Mirror end_segment() before the early submission. Internal uploads
 	// use a separate queue and must be visible to the trace first.
@@ -231,20 +245,25 @@ void RenderingDeviceDriverMetal::command_buffer_prepare_for_swap_chain(CommandBu
 		progress.track(segment.get());
 	}
 	const uint64_t prepared = profile ? OS::get_singleton()->get_ticks_usec() : 0;
+	// Metal reports GPUStartTime and GPUEndTime on the host uptime clock.
+	const uint64_t submit_begin_ns = profile ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0;
 	_submit_trace_segments(prefix);
-	const uint64_t submitted = profile ? OS::get_singleton()->get_ticks_usec() : 0;
+	const uint64_t submitted_ns = profile ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0;
 	progress.wait();
 	if (profile) {
 		// The existing fence makes all prefix timestamps available here.
 		// Do not add completion handlers or serialize the trailing strip.
-		const uint64_t finished = OS::get_singleton()->get_ticks_usec();
+		const uint64_t wait_end_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+		const int64_t pageins_after = trace_pageins();
+		const int64_t pageins = pageins_before >= 0 && pageins_after >= pageins_before ? pageins_after - pageins_before : -1;
 		String intervals;
 		for (const auto &segment : prefix) {
 			intervals += " " + String::num_uint64(uint64_t(segment->GPUStartTime() * 1e9)) + "-" + String::num_uint64(uint64_t(segment->GPUEndTime() * 1e9));
 		}
-		std::fprintf(stderr, "METAL_RT_SUBMISSION start_us=%llu prepare_us=%llu submit_us=%llu wait_us=%llu strips=%u gpu_ns=%s\n",
-				(unsigned long long)begin, (unsigned long long)(prepared - begin), (unsigned long long)(submitted - prepared),
-				(unsigned long long)(finished - submitted), (unsigned)prefix.size(), intervals.utf8().get_data());
+		std::fprintf(stderr, "METAL_RT_SUBMISSION start_us=%llu prepare_us=%llu submit_us=%llu wait_us=%llu strips=%u gpu_ns=%s host_ns=%llu-%llu pageins=%lld\n",
+				(unsigned long long)begin, (unsigned long long)(prepared - begin), (unsigned long long)((submitted_ns - submit_begin_ns) / 1000),
+				(unsigned long long)((wait_end_ns - submitted_ns) / 1000), (unsigned)prefix.size(), intervals.utf8().get_data(),
+				(unsigned long long)submit_begin_ns, (unsigned long long)wait_end_ns, (long long)pageins);
 	}
 	// Leave the last strip and the trailing commands in the normal chain.
 	commands->retain_last_trace_segment();
