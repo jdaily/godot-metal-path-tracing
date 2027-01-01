@@ -179,6 +179,19 @@ protected:
 	/// marked with useResources on compute encoders that bind an acceleration
 	/// structure (the only pass that dereferences these addresses today).
 	Mutex bda_residency_mutex;
+	// Automatic heaps retain native tracking and release ranges when the
+	// last Metal reference to a buffer disappears. No manual aliasing.
+	struct SmallBufferHeap {
+		NS::SharedPtr<MTL::Heap> heap;
+		uint32_t live = 0;
+		uint32_t address_users = 0;
+		// Lower bound on requests known not to fit until a buffer retires.
+		uint32_t failed_size = UINT32_MAX;
+	};
+	bool small_heaps_enabled = false;
+	LocalVector<SmallBufferHeap> small_heaps;
+	SmallBufferHeap *_small_heap_for(MTL::Buffer *p_buffer);
+	NS::SharedPtr<MTL::Buffer> _small_buffer_create(uint64_t p_size, MTL::ResourceOptions p_options);
 	GODOT_CLANG_WARNING_PUSH_AND_IGNORE("-Wunguarded-availability")
 	NS::SharedPtr<MTL::ResidencySet> bda_residency_set;
 	GODOT_CLANG_WARNING_POP

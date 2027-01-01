@@ -117,6 +117,53 @@ static_assert(ENUM_MEMBERS_EQUAL(RDD::ACCELERATION_STRUCTURE_INSTANCE_FORCE_NO_O
 /**** BUFFERS ****/
 /*****************/
 
+// Only called under bda_residency_mutex. Do not share the placement
+// allocator's untracked heaps with the native hazard tracking path.
+RenderingDeviceDriverMetal::SmallBufferHeap *RenderingDeviceDriverMetal::_small_heap_for(MTL::Buffer *p_buffer) {
+	if (small_heaps_enabled) {
+		if (MTL::Heap *heap = p_buffer->heap()) {
+			for (SmallBufferHeap &entry : small_heaps) {
+				if (entry.heap.get() == heap) {
+					return &entry;
+				}
+			}
+		}
+	}
+	return nullptr;
+}
+
+NS::SharedPtr<MTL::Buffer> RenderingDeviceDriverMetal::_small_buffer_create(uint64_t p_size, MTL::ResourceOptions p_options) {
+	const MTL::SizeAndAlign sa = device->heapBufferSizeAndAlign(p_size, p_options);
+	MutexLock lock(bda_residency_mutex);
+	for (uint32_t i = small_heaps.size(); i > 0; i--) {
+		SmallBufferHeap &entry = small_heaps[i - 1];
+		if (sa.size >= entry.failed_size) {
+			continue;
+		}
+		if (entry.heap->maxAvailableSize(sa.align) >= sa.size) {
+			if (MTL::Buffer *buffer = entry.heap->newBuffer(p_size, p_options)) {
+				entry.live++;
+				return NS::TransferPtr(buffer);
+			}
+		}
+		// Advisory only. Metal still chooses offsets and validates every
+		// allocation. Avoid querying all full heaps for each small request.
+		entry.failed_size = uint32_t(sa.size);
+	}
+
+	auto desc = NS::TransferPtr(MTL::HeapDescriptor::alloc()->init());
+	desc->setResourceOptions(p_options);
+	desc->setSize(small_heaps.is_empty() ? 1u << 20 : 4u << 20);
+	auto heap = NS::TransferPtr(device->newHeap(desc.get()));
+	if (heap && heap->hazardTrackingMode() == MTL::HazardTrackingModeTracked) {
+		if (MTL::Buffer *buffer = heap->newBuffer(p_size, p_options)) {
+			small_heaps.push_back({ heap, 1, 0 });
+			return NS::TransferPtr(buffer);
+		}
+	}
+	return {};
+}
+
 RDD::BufferID RenderingDeviceDriverMetal::buffer_create(uint64_t p_size, BitField<BufferUsageBits> p_usage, MemoryAllocationType p_allocation_type, uint64_t p_frames_drawn) {
 	const uint64_t original_size = p_size;
 	if (p_usage.has_flag(BUFFER_USAGE_DYNAMIC_PERSISTENT_BIT)) {
@@ -140,7 +187,17 @@ RDD::BufferID RenderingDeviceDriverMetal::buffer_create(uint64_t p_size, BitFiel
 			break;
 	}
 
-	MetalBuffer buffer = allocator->new_buffer(p_size, options);
+	// MultiMesh motion history and similar small addressable storage buffers.
+	// Keep shared uploads, indirect commands, AS scratch and geometry inputs
+	// on their normal paths. Falling back never changes the requested length.
+	constexpr uint64_t storage_usage = BUFFER_USAGE_TRANSFER_FROM_BIT | BUFFER_USAGE_TRANSFER_TO_BIT | BUFFER_USAGE_STORAGE_BIT | BUFFER_USAGE_DEVICE_ADDRESS_BIT;
+	MetalBuffer buffer;
+	if (small_heaps_enabled && p_size > 0 && p_size <= 4096 && uint64_t(p_usage) == storage_usage && p_allocation_type == MEMORY_ALLOCATION_TYPE_GPU) {
+		buffer.buffer = _small_buffer_create(p_size, options);
+	}
+	if (!buffer.buffer) {
+		buffer = allocator->new_buffer(p_size, options);
+	}
 	ERR_FAIL_NULL_V_MSG(buffer.buffer.get(), BufferID(), "Can't create buffer of size: " + itos(p_size));
 
 	BufferInfo *buf_info;
@@ -265,8 +322,15 @@ void RenderingDeviceDriverMetal::_bda_track_buffer(MTL::Buffer *p_buffer) {
 				}
 			}
 			if (bda_residency_set) {
-				bda_residency_set->addAllocation(p_buffer);
-				bda_residency_dirty = true;
+				if (SmallBufferHeap *entry = _small_heap_for(p_buffer)) {
+					if (entry->address_users++ == 0) {
+						bda_residency_set->addAllocation(entry->heap.get());
+						bda_residency_dirty = true;
+					}
+				} else {
+					bda_residency_set->addAllocation(p_buffer);
+					bda_residency_dirty = true;
+				}
 			}
 		}
 	}
@@ -274,24 +338,43 @@ void RenderingDeviceDriverMetal::_bda_track_buffer(MTL::Buffer *p_buffer) {
 
 void RenderingDeviceDriverMetal::_bda_untrack_buffer(MTL::Buffer *p_buffer) {
 	MutexLock lock(bda_residency_mutex);
+	// Called exactly once at driver buffer disposal, including buffers whose
+	// address was never requested. Retire an empty heap after unregistering it.
+	SmallBufferHeap *entry = _small_heap_for(p_buffer);
+	if (entry) {
+		DEV_ASSERT(entry->live > 0);
+		entry->live--;
+		entry->failed_size = UINT32_MAX;
+	}
 	HashMap<MTL::Buffer *, uint32_t>::Iterator it = bda_buffer_indices.find(p_buffer);
-	if (it == bda_buffer_indices.end()) {
-		return;
-	}
-	const uint32_t index = it->value;
-	bda_buffer_indices.remove(it);
-	const uint32_t last = bda_buffers.size() - 1;
-	if (index != last) {
-		bda_buffers[index] = bda_buffers[last];
-		bda_buffer_indices[static_cast<MTL::Buffer *>(bda_buffers[index])] = index;
-	}
-	bda_buffers.resize(last);
-
-	if (__builtin_available(macOS 15.0, iOS 18.0, tvOS 18.0, visionOS 1.0, *)) {
-		if (bda_residency_set) {
-			bda_residency_set->removeAllocation(p_buffer);
-			bda_residency_dirty = true;
+	if (it != bda_buffer_indices.end()) {
+		const uint32_t index = it->value;
+		bda_buffer_indices.remove(it);
+		const uint32_t last = bda_buffers.size() - 1;
+		if (index != last) {
+			bda_buffers[index] = bda_buffers[last];
+			bda_buffer_indices[static_cast<MTL::Buffer *>(bda_buffers[index])] = index;
 		}
+		bda_buffers.resize(last);
+
+		if (__builtin_available(macOS 15.0, iOS 18.0, tvOS 18.0, visionOS 1.0, *)) {
+			if (bda_residency_set) {
+				if (entry) {
+					DEV_ASSERT(entry->address_users > 0);
+					if (--entry->address_users == 0) {
+						bda_residency_set->removeAllocation(entry->heap.get());
+						bda_residency_dirty = true;
+					}
+				} else {
+					bda_residency_set->removeAllocation(p_buffer);
+					bda_residency_dirty = true;
+				}
+			}
+		}
+	}
+	if (entry && !entry->live) {
+		DEV_ASSERT(!entry->address_users);
+		small_heaps.remove_at_unordered(entry - small_heaps.ptr());
 	}
 }
 
@@ -3827,6 +3910,8 @@ Error RenderingDeviceDriverMetal::_initialize(uint32_t p_device_index, uint32_t 
 	// runs barriers.
 	bool use_heaps = sync_mode == Barriers;
 	allocator = MetalAllocator::create(device, use_heaps);
+	small_heaps_enabled = OS::get_singleton()->get_environment("GODOT_MTL_RT_SMALL_HEAPS") == "1" &&
+			sync_mode == HazardTracking && device->hasUnifiedMemory();
 	if (use_heaps) {
 		print_verbose("Metal: heap suballocation enabled.");
 	}
