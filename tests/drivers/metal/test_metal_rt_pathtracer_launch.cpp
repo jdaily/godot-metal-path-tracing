@@ -663,6 +663,28 @@ TEST_CASE_PENDING("[MetalRT][GPU] C10 path-tracer scene launch matches the CPU r
 	MTL::AccelerationStructureSizes tlas_sizes = device->accelerationStructureSizes(tlas_descriptor.get());
 	MDAccelerationStructure tlas(MDAccelerationStructure::Type::TLAS, tlas_descriptor, tlas_sizes, {}, 2);
 	REQUIRE(tlas.allocate(device.get()));
+	// Repeated BLAS pointers share a descriptor index without merging
+	// instances. A null reference gets a masked fallback at the same slot.
+	MDAccelerationStructureInstance repeated[2] = { instances[0], instances[1] };
+	repeated[1].blas = repeated[0].blas;
+	for (int i = 0; i < 2; i++) {
+		if (i == 1) {
+			repeated[0].blas = nullptr;
+		}
+		memcpy(instance_buffer->contents(), repeated, sizeof(repeated));
+		REQUIRE(tlas.prepare_tlas_build(instance_buffer.get(), 0, 2));
+		CHECK(tlas.resident_blases.size() == 1);
+		CHECK(tlas_descriptor->instancedAccelerationStructures()->count() == 1);
+		CHECK(tlas_descriptor->instanceCount() == 2);
+		MDAccelerationStructureInstance encoded[2];
+		memcpy(encoded, instance_buffer->contents(), sizeof(encoded));
+		CHECK(encoded[0].mask == (i == 1 ? 0u : FLOOR_MASK));
+		CHECK(encoded[1].mask == BLOCKER_MASK);
+		CHECK(encoded[0].acceleration_structure_index == 0);
+		CHECK(encoded[1].acceleration_structure_index == 0);
+		CHECK(encoded[1].user_id == BLOCKER_USER_ID);
+	}
+	memcpy(instance_buffer->contents(), instances, sizeof(instances));
 	REQUIRE(tlas.prepare_tlas_build(instance_buffer.get(), 0, 2));
 	CHECK(tlas.resident_blases.size() == 2);
 	NS::SharedPtr<MTL::Buffer> tlas_scratch = NS::TransferPtr(device->newBuffer(tlas.build_scratch_size, MTL::ResourceStorageModePrivate));

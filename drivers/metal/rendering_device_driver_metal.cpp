@@ -1364,9 +1364,17 @@ RDD::ShaderID RenderingDeviceDriverMetal::shader_create_from_container(const Ref
 				device->supportsFamily(MTL::GPUFamilyApple9) && device->supportsRaytracing() && device->supportsFunctionPointers() &&
 				OS::get_singleton()->get_environment("GODOT_MTL_RT_NATIVE_SECONDARY") != "0") {
 			std::string alternate(source->utf8String());
+			if (OS::get_singleton()->get_environment("GODOT_MTL_RT_GROUP_SHADE") == "1") {
+				std::string grouped = alternate;
+				if (MetalRTShaderLowering::make_grouped_shade(grouped)) {
+					library->grouped_shade_source = NS::TransferPtr(NS::String::alloc()->init(grouped.c_str(), NS::UTF8StringEncoding));
+				}
+			}
 			const bool compact = OS::get_singleton()->get_environment("GODOT_MTL_RT_COMPACT_SECONDARY") == "1";
-			const bool dedicated = compact || OS::get_singleton()->get_environment("GODOT_MTL_RT_DEDICATED_SECONDARY") == "1";
-			if (MetalRTShaderLowering::make_native_secondary(alternate, dedicated, compact)) {
+			const bool short_payload = OS::get_singleton()->get_environment("GODOT_MTL_RT_SHORT_PAYLOAD") == "1";
+			const bool dedicated = short_payload || compact || OS::get_singleton()->get_environment("GODOT_MTL_RT_DEDICATED_SECONDARY") == "1";
+			if (MetalRTShaderLowering::make_native_secondary(alternate, dedicated, compact, short_payload)) {
+				library->short_secondary_payload = short_payload;
 				library->has_dedicated_secondary = dedicated && alternate.find("kernel void godot_secondary(") != std::string::npos;
 				library->secondary_version = options->languageVersion();
 				library->secondary_source = NS::TransferPtr(NS::String::alloc()->init(alternate.c_str(), NS::UTF8StringEncoding));
@@ -2850,6 +2858,9 @@ RDD::RaytracingPipelineID RenderingDeviceDriverMetal::raytracing_pipeline_create
 		if (!pipeline->create_compute_lane(device, function.get(), compute_shader->local, &error)) {
 			delete pipeline;
 			ERR_FAIL_V_MSG(RaytracingPipelineID(), vformat("Failed to create the Metal compute-lane raytracing pipeline: %s", error));
+		}
+		if (compute_shader->kernel->grouped_shade_source) {
+			pipeline->try_grouped_shade(device, *compute_shader->kernel, flags);
 		}
 		if (compare) {
 			pipeline->try_native_secondary(device, *compute_shader->kernel, flags, compute_shader->local);

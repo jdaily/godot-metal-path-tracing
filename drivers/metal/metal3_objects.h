@@ -548,6 +548,16 @@ public:
 	bool profile_pending = false;
 	bool profile_active = false;
 	bool profile_unavailable = false;
+	struct TraceSnapshot {
+		uint32_t calls = 0;
+		uint32_t width = 0;
+		uint32_t height = 0;
+		uint32_t bounce = 0;
+		uint32_t row = 0;
+		bool intersection = false;
+		bool hits = false;
+	} trace_snapshot;
+	void _profile_trace_resources();
 	template <typename Descriptor, typename Factory>
 	auto _profile_aux_encoder(const char *p_stage, Factory p_factory);
 	MTL::ComputeCommandEncoder *_profile_compute_encoder();

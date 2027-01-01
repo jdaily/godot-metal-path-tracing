@@ -688,6 +688,24 @@ kernel void main0(constant spvDescriptorSetBuffer0& spvDescriptorSet0 [[buffer(0
 	std::string dedicated = "struct WavefrontDispatch\n{\n    uint bounce;\n    uint row;\n    uint rows;\n    uint pad2;\n};\n" + source;
 	dedicated.replace(dedicated.find(".paths[index]"), strlen(".paths[index]"), ".paths[path_index]");
 	dedicated.insert(dedicated.find("    if (("), "    uint path_index = (gl_GlobalInvocationID.y * image_size.x) + pixel.x;\n");
+	std::string grouped = "struct MaterialData { uint dispatch_index; uint material_id; };\n"
+						  "device MaterialBuffer* m_1 [[id(5)]]; device WavefrontPaths* m_2 [[id(27)]];\n" + dedicated;
+	REQUIRE(MetalRTShaderLowering::make_grouped_shade(grouped));
+	CHECK(grouped.find("spvDescriptorSet0.m_2->paths") != std::string::npos);
+	CHECK(grouped.find("spvDescriptorSet0.m_1->materials") != std::string::npos);
+	CHECK(grouped.find("i < lane") < grouped.find("pixels[rank]"));
+	CHECK(grouped.find("pixels[rank]") < grouped.find("pixels[lane]"));
+	CHECK(grouped.find("pixels[lane]") < grouped.find("return;"));
+	std::string unknown_layout = dedicated;
+	CHECK_FALSE(MetalRTShaderLowering::make_grouped_shade(unknown_layout));
+	CHECK(unknown_layout == dedicated);
+	std::string shorter = dedicated;
+	REQUIRE(MetalRTShaderLowering::make_native_secondary(shorter, true, false, true));
+	CHECK(shorter.find("godot_accept_short(") != std::string::npos);
+	CHECK(shorter.find("source_ray = (*spvDescriptorSet0.m_741).paths[index]") != std::string::npos);
+	CHECK(shorter.find("uint3(ray.pixel, 0u)") != std::string::npos);
+	CHECK(shorter.find("GodotShortRay data = {&spvDescriptorSet0, &spvDescriptorSet1, gl_GlobalInvocationID.xy, limit, false}") < shorter.find("kernel void main0("));
+	CHECK(shorter.find("GodotCutoutRay data = ") > shorter.find("kernel void main0("));
 	std::string compact = dedicated;
 	REQUIRE(MetalRTShaderLowering::make_native_secondary(compact, true, true));
 	const size_t packed = compact.find("kernel void godot_secondary(");

@@ -1773,6 +1773,176 @@ MTL::ComputeCommandEncoder *MDCommandBuffer::_profile_compute_encoder() {
 	return encoder;
 }
 
+// Debug-only snapshot of two 8-row bands per strip. Blit after the trace
+// encoder ends, before shading overwrites the same wavefront records. No
+// shader edits, queue-wide wait or CPU access to in-flight allocations.
+static void _profile_hit_tiles(MTL::CommandBuffer *p_command, MTL::Buffer *p_paths, MTL::Buffer *p_materials, uint32_t p_width, uint32_t p_height, uint32_t p_bounce, uint32_t p_row) {
+	// scene_raytracing_compute.glsl WavefrontPath and RT_MaterialData, std430.
+	constexpr uint32_t path_words = 20, material_words = 28;
+	constexpr uint32_t bands = 2, side = 8;
+	const uint64_t line = uint64_t(p_width) * path_words * sizeof(uint32_t);
+	const uint64_t material_bytes = p_materials->length();
+	if (p_width < side || p_height < bands * side || line > p_paths->length() / p_height || material_bytes < material_words * sizeof(uint32_t)) {
+		return;
+	}
+	const uint64_t path_bytes = line * bands * side;
+	// Refuse oversized captures even if a different shader reuses these slots.
+	if (material_bytes > 32 * 1024 * 1024 || path_bytes > 16 * 1024 * 1024) {
+		return;
+	}
+	auto data = NS::TransferPtr(p_command->device()->newBuffer(path_bytes + material_bytes, MTL::ResourceStorageModeShared));
+	if (!data) {
+		return;
+	}
+	MTL::BlitCommandEncoder *blit = p_command->blitCommandEncoder();
+	for (uint32_t band = 0; band < bands; band++) {
+		const uint32_t offset = ((band * 2 + 1) * (p_height / side) / (2 * bands)) * side;
+		blit->copyFromBuffer(p_paths, line * offset, data.get(), line * band * side, line * side);
+	}
+	blit->copyFromBuffer(p_materials, 0, data.get(), path_bytes, material_bytes);
+	blit->endEncoding();
+	p_command->addCompletedHandler([data, p_width, p_bounce, p_row, path_bytes, material_bytes](MTL::CommandBuffer *p_cb) {
+		if (p_cb->status() != MTL::CommandBufferStatusCompleted) {
+			return;
+		}
+		const auto *paths = static_cast<const uint32_t *>(data->contents());
+		const auto *materials = paths + path_bytes / sizeof(uint32_t);
+		uint32_t tiles = 0, live = 0, hits = 0, invalid = 0, sparse = 0, occupied = 0;
+		uint32_t geometries = 0, ids = 0, shaders = 0, albedos = 0;
+		for (uint32_t band = 0; band < bands; band++) {
+			for (uint32_t x = 0; x + side <= p_width; x += side) {
+				uint32_t keys[4][side * side];
+				uint32_t n = 0, active = 0;
+				for (uint32_t y = 0; y < side; ++y) {
+					for (uint32_t i = 0; i < side; ++i) {
+						const uint32_t *record = paths + ((band * side + y) * p_width + x + i) * path_words;
+						const uint32_t state = record[11];
+						if (state == 0) {
+							continue;
+						}
+						active++;
+						if (state == 2) {
+							continue;
+						}
+						const uint32_t geometry = record[16];
+						if ((state != 3 && state != 4) || geometry >= material_bytes / (material_words * sizeof(uint32_t))) {
+							invalid++;
+							continue;
+						}
+						const uint32_t *material = materials + geometry * material_words;
+						keys[0][n] = geometry;
+						keys[1][n] = material[26]; // material_id.
+						keys[2][n] = material[25]; // dispatch_index.
+						keys[3][n] = material[0]; // albedo slot, zero includes the default.
+						n++;
+					}
+				}
+				auto distinct = [n](uint32_t *p_values) -> uint32_t {
+					std::sort(p_values, p_values + n);
+					return std::unique(p_values, p_values + n) - p_values;
+				};
+				tiles++;
+				sparse += active > 0 && active <= 32;
+				occupied += n > 0;
+				live += active;
+				hits += n;
+				geometries += distinct(keys[0]);
+				ids += distinct(keys[1]);
+				shaders += distinct(keys[2]);
+				albedos += distinct(keys[3]);
+			}
+		}
+		fprintf(stderr, "METAL_RT_HITS bounce=%u row=%u tiles=%u occupied=%u sparse=%u live=%u hits=%u geometry=%u material=%u shader=%u albedo=%u invalid=%u\n",
+				p_bounce, p_row, tiles, occupied, sparse, live, hits, geometries, ids, shaders, albedos, invalid);
+	});
+}
+
+// The wavefront renderer records a separate list per trace and per shade.
+// Limit snapshots to that layout and native tracking. Count allocations
+// once even if the same BLAS, texture view or address also occurs elsewhere.
+void MDCommandBuffer::_profile_trace_resources() {
+	HashSet<MTL::Resource *> seen;
+	uint64_t textures = 0, buffers = 0, structures = 0, address_only = 0;
+	uint32_t roots = 0, blases = 0, blas_refs = 0, address_count = 0, address_new = 0, instances = 0;
+	MTL::Buffer *materials = nullptr;
+	MTL::Buffer *paths = nullptr;
+	auto add = [&](MTL::Resource *p_resource, uint64_t &r_bytes) {
+		if (!p_resource || seen.has(p_resource)) {
+			return false;
+		}
+		seen.insert(p_resource);
+		r_bytes += p_resource->allocatedSize();
+		return true;
+	};
+	for (MDUniformSet *set : compute.uniform_sets) {
+		if (!set) {
+			continue;
+		}
+		add(set->arg_buffer.buffer.get(), buffers);
+		for (const RDD::BoundUniform &u : set->uniforms) {
+			if (u.ids.is_empty()) {
+				continue;
+			}
+			switch (u.type) {
+				case RDD::UNIFORM_TYPE_TEXTURE:
+				case RDD::UNIFORM_TYPE_IMAGE:
+				case RDD::UNIFORM_TYPE_INPUT_ATTACHMENT:
+				case RDD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE: {
+					const bool paired = u.type == RDD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE;
+					for (uint32_t i = paired ? 1 : 0; i < u.ids.size(); i += paired ? 2 : 1) {
+						MTL::Texture *tex = rid::get<RDM::TextureInfo>(u.ids[i])->texture.get();
+						while (tex->parentTexture()) {
+							tex = tex->parentTexture();
+						}
+						if (tex->buffer()) {
+							add(tex->buffer(), buffers);
+						} else if (add(tex, textures)) {
+							roots++;
+						}
+					}
+				} break;
+				case RDD::UNIFORM_TYPE_UNIFORM_BUFFER:
+				case RDD::UNIFORM_TYPE_STORAGE_BUFFER: {
+					MTL::Buffer *buffer = rid::get<RDM::BufferInfo>(u.ids[0])->buffer.get();
+					add(buffer, buffers);
+					if (set == compute.uniform_sets[0] && u.type == RDD::UNIFORM_TYPE_STORAGE_BUFFER) {
+						if (u.binding == 34) {
+							paths = buffer;
+						} else if (u.binding == 5) {
+							materials = buffer;
+						}
+					}
+				} break;
+				case RDD::UNIFORM_TYPE_ACCELERATION_STRUCTURE: {
+					const auto *as = rid::get<MDAccelerationStructure>(u.ids[0]);
+					if (add(as->accel.get(), structures) && as->type == MDAccelerationStructure::Type::TLAS) {
+						instances += static_cast<MTL::InstanceAccelerationStructureDescriptor *>(as->descriptor.get())->instanceCount();
+					}
+					for (auto *blas : as->resident_blases) {
+						blas_refs++;
+						blases += add(blas, structures);
+					}
+				} break;
+				default:
+					break;
+			}
+		}
+	}
+	{
+		MutexLock lock(device_driver->bda_residency_mutex);
+		address_count = device_driver->bda_buffers.size();
+		for (MTL::Resource *resource : device_driver->bda_buffers) {
+			address_new += add(resource, address_only);
+		}
+	}
+	const TraceSnapshot &shot = trace_snapshot;
+	fprintf(stderr, "METAL_RT_RESOURCES trace=%u bounce=%u row=%u roots=%u textures=%llu buffers=%llu instances=%u blas_refs=%u blases=%u structures=%llu addresses=%u additional=%u address_bytes=%llu total=%llu\n",
+			unsigned(shot.intersection), shot.bounce, shot.row, roots, (unsigned long long)textures, (unsigned long long)buffers, instances, blas_refs, blases, (unsigned long long)structures, address_count, address_new, (unsigned long long)address_only, (unsigned long long)(textures + buffers + structures + address_only));
+	if (shot.intersection && shot.hits && paths && materials) {
+		_profile_hit_tiles(command_buffer(), paths, materials, shot.width, shot.height, shot.bounce, shot.row);
+	}
+}
+
 void MDCommandBuffer::_profile_trace_encoder(uint32_t p_width, uint32_t p_height) {
 	if (!profile_pending) {
 		return;
@@ -2012,7 +2182,11 @@ void MDCommandBuffer::trace_rays(uint32_t p_width, uint32_t p_height, uint32_t p
 	MTL::ComputePipelineState *override_state = nullptr;
 	MTL::IntersectionFunctionTable *table = pipeline->intersection_function_table.get();
 	bool dedicated = pipeline->dedicated_secondary.get() != nullptr;
+	bool grouped = pipeline->grouped_shade.get() != nullptr;
 #ifdef DEBUG_ENABLED
+	if (grouped && OS::get_singleton()->get_environment("GODOT_MTL_RT_REFERENCE_SHADE") == "1") {
+		grouped = false;
+	}
 	if (pipeline->secondary_reference) {
 		const String reference = OS::get_singleton()->get_environment("GODOT_MTL_RT_REFERENCE_SECONDARY");
 		if (reference == "1") {
@@ -2024,14 +2198,20 @@ void MDCommandBuffer::trace_rays(uint32_t p_width, uint32_t p_height, uint32_t p
 #endif
 	// Only the verified WavefrontDispatch layout has this companion. The
 	// first member is the bounce and the third is this strip's row count.
-	if (dedicated && push_constant_data_len == 4 * sizeof(uint32_t)) {
+	if ((dedicated || grouped) && push_constant_data_len == 4 * sizeof(uint32_t)) {
 		uint32_t dispatch[4];
 		memcpy(dispatch, push_constant_data, sizeof(dispatch));
 		if (dispatch[0] != 0 && dispatch[2] == p_height) {
-			override_state = pipeline->dedicated_secondary.get();
-			table = pipeline->dedicated_table.get();
+			if (grouped) {
+				override_state = pipeline->grouped_shade.get();
+			} else {
+				override_state = pipeline->dedicated_secondary.get();
+				table = pipeline->dedicated_table.get();
+			}
 #ifdef DEBUG_ENABLED
-			if (profile_pending && pipeline->secondary_reference) {
+			if (profile_pending && grouped) {
+				fprintf(stderr, "METAL_RT_GROUPED bounce=%u rows=%u\n", dispatch[0], p_height);
+			} else if (profile_pending && pipeline->secondary_reference) {
 				fprintf(stderr, "METAL_RT_SECONDARY bounce=%u rows=%u\n", dispatch[0], p_height);
 			}
 #endif
@@ -2055,6 +2235,17 @@ void MDCommandBuffer::trace_rays(uint32_t p_width, uint32_t p_height, uint32_t p
 		compute.encoder->setComputePipelineState(pipeline->state.get());
 	}
 #ifdef DEBUG_ENABLED
+	static const bool snapshot_enabled = OS::get_singleton()->get_environment("GODOT_MTL_RT_LEDGER") == "1";
+	if (snapshot_enabled && sync_mode == RDM::SyncMode::HazardTracking && push_constant_data_len == 4 * sizeof(uint32_t)) {
+		const String capture = OS::get_singleton()->get_environment("GODOT_MTL_RT_SNAPSHOT");
+		if (capture == "resources" || capture == "hits") {
+			uint32_t dispatch[4];
+			memcpy(dispatch, push_constant_data, sizeof(dispatch));
+			if (dispatch[2] == p_height) {
+				trace_snapshot = { trace_snapshot.calls + 1, p_width, p_height, dispatch[0], dispatch[1], table != nullptr, capture == "hits" };
+			}
+		}
+	}
 	_profile_trace_encoder(p_width, p_height);
 	// Report the first actual dispatch, not merely device capability. The
 	// editor regression runner also verifies the resulting image pair.
@@ -2164,6 +2355,12 @@ void MDCommandBuffer::_end_compute_dispatch() {
 	_pop_active_encoder_labels();
 	_fence_update(compute.encoder.get());
 	compute.end_encoding();
+#ifdef DEBUG_ENABLED
+	if (trace_snapshot.calls == 1) {
+		_profile_trace_resources();
+	}
+	trace_snapshot = {};
+#endif
 	compute.reset();
 	reset();
 }
@@ -2490,6 +2687,7 @@ void MDCommandBuffer::_bind_uniforms_argument_buffers_compute(MDUniformSet *p_se
 	// Acceleration structures are standalone allocations, not suballocations
 	// of the heaps declared by _encode_residency(). The referenced BLASes
 	// may also change between builds of the same TLAS.
+	bool uses_addresses = false;
 	for (const RDD::BoundUniform &uniform : p_set->uniforms) {
 		if (uniform.type != RDD::UNIFORM_TYPE_ACCELERATION_STRUCTURE) {
 			continue;
@@ -2502,6 +2700,11 @@ void MDCommandBuffer::_bind_uniforms_argument_buffers_compute(MDUniformSet *p_se
 		if (!acceleration_structure->resident_blases.is_empty()) {
 			enc->useResources(reinterpret_cast<const MTL::Resource *const *>(acceleration_structure->resident_blases.ptr()), acceleration_structure->resident_blases.size(), MTL::ResourceUsageRead);
 		}
+		uses_addresses = true;
+	}
+	if (uses_addresses) {
+		// Full and cutout TLAS share the same address registry. On devices
+		// without residency sets, avoid submitting that entire list twice.
 		device_driver->encode_bda_residency(enc);
 	}
 

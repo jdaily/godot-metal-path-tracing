@@ -38,7 +38,7 @@
 
 // This is a companion library. The normal main0 stays available even if
 // SPIRV-Cross changes its ABI or the Metal compiler rejects linked functions.
-bool MetalRTShaderLowering::make_native_secondary(std::string &r_source, bool p_split, bool p_compact) {
+bool MetalRTShaderLowering::make_native_secondary(std::string &r_source, bool p_split, bool p_compact, bool p_short_payload) {
 	const std::string &s = r_source;
 	constexpr const char *entry = "kernel void main0(constant spvDescriptorSetBuffer0& spvDescriptorSet0 [[buffer(0)]], device spvDescriptorSetBuffer1& spvDescriptorSet1 [[buffer(1)]], constant WavefrontDispatch& dispatch_data [[buffer(2)]], uint3 gl_GlobalInvocationID [[thread_position_in_grid]])";
 	const size_t kernel = s.find(entry);
@@ -95,35 +95,48 @@ bool MetalRTShaderLowering::make_native_secondary(std::string &r_source, bool p_
 		return false;
 	}
 
-	callback += R"MSL(
-struct GodotCutoutRay {
+	callback += "\nusing GodotCutoutTable = raytracing::intersection_function_table<raytracing::triangle_data, raytracing::instancing>;\n";
+	// Only the dedicated kernel has a live, immutable source ray in the
+	// path buffer for every lane. Its intersection function can recover
+	// the original float vectors on demand instead of carrying both.
+	auto make_traversal = [&](bool p_short) {
+		const std::string payload = p_short ? "GodotShortRay" : "GodotCutoutRay";
+		callback += "\nstruct " + payload + R"MSL( {
     constant spvDescriptorSetBuffer0 *globals;
     device spvDescriptorSetBuffer1 *textures;
-    uint3 pixel;
-    float3 origin;
-    float3 direction;
-    float nearest;
+)MSL";
+		callback += p_short ? "    uint2 pixel;\n" : "    uint3 pixel;\n    float3 origin;\n    float3 direction;\n";
+		callback += R"MSL(    float nearest;
     bool tied;
 };
-using GodotCutoutTable = raytracing::intersection_function_table<raytracing::triangle_data, raytracing::instancing>;
 
 [[intersection(triangle, triangle_data, instancing)]]
-bool godot_accept_cutout(uint id [[user_instance_id]], uint primitive [[primitive_id]],
+bool )MSL";
+		callback += p_short ? "godot_accept_short" : "godot_accept_cutout";
+		callback += R"MSL((uint id [[user_instance_id]], uint primitive [[primitive_id]],
         float2 bary [[barycentric_coord]], float distance [[distance]], bool front [[front_facing]],
-        ray_data GodotCutoutRay& ray [[payload]]) {
+        ray_data )MSL" + payload + R"MSL(& ray [[payload]]) {
     constant auto& spvDescriptorSet0 = *ray.globals;
     spvDescriptorArray<texture2d<float>> bindless_textures {ray.textures->bindless_textures};
-    uint3 gl_GlobalInvocationID = ray.pixel;
-    float3 origin = ray.origin, direction = ray.direction;
-    ComputeHit hit = {};
+)MSL";
+		if (p_short) {
+			callback += R"MSL(    uint3 gl_GlobalInvocationID = uint3(ray.pixel, 0u);
+    uint index = ray.pixel.y * spvDescriptorSet0.image.get_width() + ray.pixel.x;
+    device const auto& source_ray = )MSL" + paths + R"MSL(.paths[index];
+    float3 origin = float3(source_ray.origin), direction = float3(source_ray.direction);
+)MSL";
+		} else {
+			callback += "    uint3 gl_GlobalInvocationID = ray.pixel;\n    float3 origin = ray.origin, direction = ray.direction;\n";
+		}
+		callback += R"MSL(    ComputeHit hit = {};
     hit.geometry_idx = id;
     hit.primitive_idx = primitive;
     hit.barycentrics = bary;
     hit.t = distance;
     hit.front_face = short(front);
     bool accepted = godot_accept_candidate(hit, origin, direction, )MSL";
-	callback += s.substr(args, tail - args);
-	callback += R"MSL();
+		callback += s.substr(args, tail - args);
+		callback += R"MSL();
     if (accepted && distance <= ray.nearest) {
         ray.tied = distance == ray.nearest;
         ray.nearest = distance;
@@ -133,18 +146,20 @@ bool godot_accept_cutout(uint id [[user_instance_id]], uint primitive [[primitiv
 
 )MSL";
 
-	// The mixed path already guarantees triangles only. Keep its opaque
-	// search, mask and query bound. At equal depth the hardware can pick the
-	// opposite side of a leaf. Let the original query break those ties.
-	std::string native = "{\n";
-	native += "    float3 origin = " + local[1] + ", direction = " + local[2] + ";\n";
-	native += "    device auto& path = " + paths + ".paths[" + local[0] + "];\n";
-	native += R"MSL(
+		// The mixed path already guarantees triangles only. Keep its opaque
+		// search, mask and query bound. At equal depth the hardware can pick the
+		// opposite side of a leaf. Let the original query break those ties.
+		std::string native = "{\n";
+		native += "    float3 origin = " + local[1] + ", direction = " + local[2] + ";\n";
+		native += "    device auto& path = " + paths + ".paths[" + local[0] + "];\n";
+		native += R"MSL(
     ComputeHit first = {};
     bool opaque = godot_trace_material_intersector(origin, direction, 10000.f, 0x01u, first, spvDescriptorSet0.tlas);
     float limit = opaque ? first.t : 10000.f;
     raytracing::ray ray(origin, direction, 0.001f, limit);
-    GodotCutoutRay data = {&spvDescriptorSet0, &spvDescriptorSet1, gl_GlobalInvocationID, origin, direction, limit, false};
+    )MSL" + payload + " data = {&spvDescriptorSet0, &spvDescriptorSet1, gl_GlobalInvocationID";
+		native += p_short ? ".xy" : ", origin, direction";
+		native += R"MSL(, limit, false};
     raytracing::intersector<raytracing::triangle_data, raytracing::instancing> trace;
     trace.assume_geometry_type(raytracing::geometry_type::triangle);
     trace.set_triangle_cull_mode(raytracing::triangle_cull_mode::back);
@@ -153,8 +168,8 @@ bool godot_accept_cutout(uint id [[user_instance_id]], uint primitive [[primitiv
     if (cutout && data.tied) {
         ComputeHit tied_hit = {};
         cutout = trace_material_query(origin, direction, limit, tied_hit, 0x02u, )MSL";
-	native += s.substr(args, path - args);
-	native += R"MSL();
+		native += s.substr(args, path - args);
+		native += R"MSL();
         if (cutout) { first = tied_hit; }
     } else if (cutout) {
         first.front_face = short(hit.triangle_front_facing);
@@ -174,6 +189,9 @@ bool godot_accept_cutout(uint id [[user_instance_id]], uint primitive [[primitiv
     return;
 }
 )MSL";
+		return native;
+	};
+	const std::string native = make_traversal(false);
 	// Emit a second kernel from the same hit test. Keep strip-local addressing
 	// and global pixel conventions exactly as in the original wavefront entry.
 	if (p_split && s.find("struct WavefrontDispatch\n{\n    uint bounce;\n    uint row;\n    uint rows;\n    uint pad2;\n};") != std::string::npos &&
@@ -230,12 +248,74 @@ bool godot_accept_cutout(uint id [[user_instance_id]], uint primitive [[primitiv
 		split += "    device auto& stored = " + paths + ".paths[" + local[0] + "];\n";
 		split += "    if (stored.state == 0u) { return; }\n";
 		split += "    float3 " + local[1] + " = float3(stored.origin), " + local[2] + " = float3(stored.direction);\n";
-		split += native + "}\n";
+		split += (p_short_payload ? make_traversal(true) : native) + "}\n";
 		callback += split;
 	}
 	r_source.insert(store, "if (dispatch_data.bounce != 0u) " + native);
 	r_source.insert(kernel + strlen(entry) - 1, ", GodotCutoutTable godot_table [[buffer(3)]]");
 	r_source.insert(kernel, callback);
+	return true;
+}
+
+// Compile only as an alternate Metal shading kernel. The normal dispatch,
+// including the guide and all intersection pipelines, keeps its original ABI.
+bool MetalRTShaderLowering::make_grouped_shade(std::string &r_source) {
+	constexpr const char *invocation = "uint3 gl_GlobalInvocationID [[thread_position_in_grid]])\n{";
+	const size_t entry = r_source.find("kernel void main0(");
+	const size_t start = r_source.find(invocation, entry);
+	if (entry == std::string::npos || start == std::string::npos ||
+			r_source.find("constant WavefrontDispatch& dispatch_data [[buffer(2)]]", entry) >= start ||
+			r_source.find("uint path_index = (gl_GlobalInvocationID.y * image_size.x) + pixel.x;", start) == std::string::npos ||
+			r_source.find("uint material_id;") >= entry || r_source.find("uint dispatch_index;") >= entry) {
+		return false;
+	}
+	// SPIRV-Cross member numbers vary with the generated material aggregate.
+	auto member = [&](const char *p_prefix) -> std::string {
+		const size_t pos = r_source.find(p_prefix);
+		if (pos >= entry) {
+			return {};
+		}
+		const size_t name = pos + strlen(p_prefix);
+		const size_t end = r_source.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_", name);
+		if (end <= name || end >= entry || r_source.compare(end, 6, " [[id(") != 0) {
+			return {};
+		}
+		return r_source.substr(name, end - name);
+	};
+	const std::string materials = member("device MaterialBuffer* ");
+	const std::string paths = member("device WavefrontPaths* ");
+	if (materials.empty() || paths.empty()) {
+		return false;
+	}
+	std::string code = R"MSL(uint3 original_id [[thread_position_in_grid]], uint lane [[thread_index_in_threadgroup]])
+{
+    threadgroup uint keys[64];
+    threadgroup uint2 pixels[64];
+    uint width = spvDescriptorSet0.image.get_width();
+    bool inside = original_id.x < width && original_id.y < dispatch_data.rows &&
+            original_id.y + dispatch_data.row < spvDescriptorSet0.image.get_height();
+    uint key = 0xffffffffu;
+    if (inside) {
+        device const auto& source_path = spvDescriptorSet0.)MSL" + paths + R"MSL(->paths[original_id.y * width + original_id.x];
+        if (source_path.state == 3u || source_path.state == 4u) {
+            device const auto& material = spvDescriptorSet0.)MSL" + materials + R"MSL(->materials[source_path.indices.x];
+            key = (min(material.dispatch_index, 253u) << 24u) | (material.material_id & 0xffffffu);
+        } else if (source_path.state == 2u) {
+            key = 0xfe000000u;
+        }
+    }
+    keys[lane] = key;
+    threadgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_device);
+    // The original lane breaks every tie, including padding and key collisions.
+    uint rank = 0;
+    for (uint i = 0; i < 64; ++i) {
+        rank += uint(keys[i] < key || (keys[i] == key && i < lane));
+    }
+    pixels[rank] = original_id.xy;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    uint3 gl_GlobalInvocationID = uint3(pixels[lane], 0u);
+)MSL";
+	r_source.replace(start, strlen(invocation), code);
 	return true;
 }
 

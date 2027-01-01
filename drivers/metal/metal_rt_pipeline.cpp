@@ -240,9 +240,9 @@ bool MDRaytracingPipeline::try_native_secondary(MTL::Device *p_device, const MDL
 	// entry for each shader slot plus the empty default slot.
 	auto desc = NS::TransferPtr(MTL::IntersectionFunctionTableDescriptor::alloc()->init());
 	desc->setFunctionCount(hit_group_count);
-	auto make_table = [&](MTL::ComputePipelineState *p_state) -> NS::SharedPtr<MTL::IntersectionFunctionTable> {
+	auto make_table = [&](MTL::ComputePipelineState *p_state, MTL::Function *p_callback) -> NS::SharedPtr<MTL::IntersectionFunctionTable> {
 		auto result = NS::TransferPtr(p_state->newIntersectionFunctionTable(desc.get()));
-		auto handle = p_state->functionHandle(callback.get());
+		auto handle = p_state->functionHandle(p_callback);
 		if (!result || !handle) {
 			return {};
 		}
@@ -251,7 +251,7 @@ bool MDRaytracingPipeline::try_native_secondary(MTL::Device *p_device, const MDL
 		}
 		return result;
 	};
-	auto table = make_table(pipeline.get());
+	auto table = make_table(pipeline.get(), callback.get());
 	if (!table) {
 		return fallback("intersection table");
 	}
@@ -266,13 +266,19 @@ bool MDRaytracingPipeline::try_native_secondary(MTL::Device *p_device, const MDL
 	// cannot run the same threadgroup, keep the combined native path.
 	if (p_library.has_dedicated_secondary) {
 		auto fn = NS::TransferPtr(lib->newFunction(MTLSTR("godot_secondary"), constants.get(), &error));
-		if (fn) {
+		auto split_callback = p_library.short_secondary_payload ? NS::TransferPtr(lib->newFunction(MTLSTR("godot_accept_short"), constants.get(), &error)) : callback;
+		if (fn && split_callback) {
+			linked->setFunctions(NS::Array::array(split_callback.get()));
+			descriptor->setLinkedFunctions(linked.get());
 			descriptor->setComputeFunction(fn.get());
 			auto split = NS::TransferPtr(p_device->newComputePipelineState(descriptor.get(), MTL::PipelineOptionNone, nullptr, &error));
 			if (split && split->maxTotalThreadsPerThreadgroup() >= threads_per_threadgroup.width * threads_per_threadgroup.height) {
-				dedicated_table = make_table(split.get());
+				dedicated_table = make_table(split.get(), split_callback.get());
 				if (dedicated_table) {
 					dedicated_secondary = split;
+					if (p_library.short_secondary_payload) {
+						print_verbose("Metal RT: short secondary payload linked");
+					}
 					if (OS::get_singleton()->get_environment("GODOT_MTL_RT_COMPACT_SECONDARY") == "1") {
 						print_verbose(vformat("Metal RT: compact secondary linked (threads=%dx%d, simd=%d)", threads_per_threadgroup.width, threads_per_threadgroup.height, split->threadExecutionWidth()));
 					}
@@ -289,6 +295,32 @@ bool MDRaytracingPipeline::try_native_secondary(MTL::Device *p_device, const MDL
 	state = pipeline;
 	print_verbose(vformat("Metal RT: native secondary cutouts active (flags=0x%x, slots=%d)", p_flags, hit_group_count));
 	return true;
+}
+
+void MDRaytracingPipeline::try_grouped_shade(MTL::Device *p_device, const MDLibrary &p_library, uint32_t p_flags) {
+	constexpr uint32_t shade = 1u << 10;
+	if (!(p_flags & shade) || !supports_native_secondary(p_flags & ~shade) || !p_library.secondary_source ||
+			threads_per_threadgroup.width != 8 || threads_per_threadgroup.height != 8 || threads_per_threadgroup.depth != 1) {
+		return;
+	}
+	NS::Error *error = nullptr;
+	auto options = NS::TransferPtr(MTL::CompileOptions::alloc()->init());
+	options->setLanguageVersion(p_library.secondary_version);
+	auto lib = NS::TransferPtr(p_device->newLibrary(p_library.grouped_shade_source.get(), options.get(), &error));
+	if (lib) {
+		auto constants = NS::TransferPtr(MTL::FunctionConstantValues::alloc()->init());
+		constants->setConstantValue(&p_flags, MTL::DataTypeUInt, NS::UInteger(0));
+		auto kernel = NS::TransferPtr(lib->newFunction(MTLSTR("main0"), constants.get(), &error));
+		if (kernel) {
+			auto compiled = NS::TransferPtr(p_device->newComputePipelineState(kernel.get(), &error));
+			if (compiled && compiled->maxTotalThreadsPerThreadgroup() >= 64) {
+				grouped_shade = compiled;
+				print_verbose("Metal RT: grouped secondary shading linked");
+				return;
+			}
+		}
+	}
+	print_verbose(vformat("Metal RT: grouped shading unavailable %s", error ? String::utf8(error->localizedDescription()->utf8String()) : String()));
 }
 
 bool MDRaytracingPipeline::create_compute_lane(MTL::Device *p_device, MTL::Function *p_function, MTL::Size p_local, String *r_error) {

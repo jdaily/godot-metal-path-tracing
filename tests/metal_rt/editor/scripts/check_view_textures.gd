@@ -3,7 +3,8 @@
 extends SceneTree
 
 var failed := false
-var compact := OS.get_environment("GODOT_MTL_RT_COMPACT_SECONDARY") == "1"
+var grouped := OS.get_environment("GODOT_MTL_RT_GROUP_SHADE") == "1"
+var secondary := grouped or OS.get_environment("GODOT_MTL_RT_COMPACT_SECONDARY") == "1" or OS.get_environment("GODOT_MTL_RT_SHORT_PAYLOAD") == "1"
 
 
 func _initialize() -> void:
@@ -46,7 +47,7 @@ func setup(view: Viewport, color: Color) -> StandardMaterial3D:
 	material.albedo_texture = make_texture(color)
 	node.material_override = material
 	view.add_child(node)
-	if compact:
+	if secondary:
 		# Mixed alpha selects the native secondary kernel. Use a window
 		# with partial threadgroups to cover the padded lanes too.
 		var cutout := MeshInstance3D.new()
@@ -66,7 +67,9 @@ func setup(view: Viewport, color: Color) -> StandardMaterial3D:
 
 
 func capture(views: Array, reference: bool) -> Array:
-	if compact:
+	if grouped:
+		OS.set_environment("GODOT_MTL_RT_REFERENCE_SHADE", "1" if reference else "0")
+	if secondary:
 		OS.set_environment("GODOT_MTL_RT_REFERENCE_SECONDARY", "2" if reference else "0")
 	else:
 		OS.set_environment("GODOT_MTL_RT_REFERENCE_TEXTURES", "1" if reference else "0")
@@ -75,7 +78,7 @@ func capture(views: Array, reference: bool) -> Array:
 	var frames := []
 	for view: Viewport in views:
 		var count := view.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_TLAS_INSTANCES)
-		check(count == (2 if compact else 1), "missing RT instance")
+		check(count == (2 if secondary else 1), "missing RT instance")
 		var image := view.get_texture().get_image()
 		image.convert(Image.FORMAT_RGB8)
 		frames.append(image.get_data())
@@ -87,8 +90,8 @@ func run() -> void:
 		push_error("Use the editor with a fixed sample and viewport texture filtering")
 		quit(1)
 		return
-	if compact and OS.get_environment("GODOT_MTL_RT_COMPARE_SECONDARY") != "1":
-		push_error("Enable the debug secondary reference when comparing compact rays")
+	if secondary and OS.get_environment("GODOT_MTL_RT_COMPARE_SECONDARY") != "1":
+		push_error("Enable the debug secondary reference when comparing secondary rays")
 		quit(1)
 		return
 	var other := SubViewport.new()

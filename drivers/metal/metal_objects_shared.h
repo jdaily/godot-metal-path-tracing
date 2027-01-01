@@ -943,6 +943,8 @@ public:
 	// Optional companion to a cached wavefront shader, shared by all its specializations.
 	NS::SharedPtr<NS::String> secondary_source;
 	bool has_dedicated_secondary = false;
+	bool short_secondary_payload = false;
+	NS::SharedPtr<NS::String> grouped_shade_source;
 	MTL::LanguageVersion secondary_version = {};
 
 	virtual ~MDLibrary();
@@ -1342,6 +1344,8 @@ public:
 #ifdef DEBUG_ENABLED
 	NS::SharedPtr<MTL::ComputePipelineState> secondary_reference;
 #endif
+	NS::SharedPtr<MTL::ComputePipelineState> grouped_shade;
+	void try_grouped_shade(MTL::Device *p_device, const MDLibrary &p_library, uint32_t p_flags);
 	NS::SharedPtr<MTL::ComputePipelineState> dedicated_secondary;
 	NS::SharedPtr<MTL::IntersectionFunctionTable> dedicated_table;
 	static bool supports_native_secondary(uint32_t p_flags);
@@ -1712,18 +1716,25 @@ inline bool MDAccelerationStructure::prepare_tlas_build(MTL::Buffer *p_instance_
 		return true;
 	}
 
+	// Metal indexes this table separately from the instance records. Reuse
+	// each BLAS slot in first-use order, even for masked null instances.
+	HashMap<MTL::AccelerationStructure *, uint32_t> blas_indices;
 	LocalVector<NS::Object *> instanced_acceleration_structures;
-	instanced_acceleration_structures.resize(p_instance_count);
 	uint8_t *writable_instance_bytes = static_cast<uint8_t *>(p_instance_buffer->contents()) + p_instance_offset;
 	for (uint32_t i = 0; i < p_instance_count; i++) {
 		MDAccelerationStructureInstance &instance = instances[i];
 		MDAccelerationStructure *blas_info = instance.blas != nullptr ? instance.blas : fallback_blas;
-		instance.acceleration_structure_index = i;
-		instance.mask = instance.blas != nullptr ? instance.requested_mask : 0;
-		instanced_acceleration_structures[i] = blas_info->accel.get();
-		if (!resident_blases.has(blas_info->accel.get())) {
-			resident_blases.push_back(blas_info->accel.get());
+		MTL::AccelerationStructure *blas = blas_info->accel.get();
+		const uint32_t *slot = blas_indices.getptr(blas);
+		if (slot) {
+			instance.acceleration_structure_index = *slot;
+		} else {
+			instance.acceleration_structure_index = resident_blases.size();
+			blas_indices.insert(blas, instance.acceleration_structure_index);
+			resident_blases.push_back(blas);
+			instanced_acceleration_structures.push_back(blas);
 		}
+		instance.mask = instance.blas != nullptr ? instance.requested_mask : 0;
 		memcpy(writable_instance_bytes + (i * sizeof(MDAccelerationStructureInstance)), &instance, sizeof(MDAccelerationStructureInstance));
 	}
 
