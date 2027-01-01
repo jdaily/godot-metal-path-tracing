@@ -190,6 +190,77 @@ NS::UInteger MDRaytracingPipeline::trace_thread_limit(const String &p_limit, MTL
 	return NS::UInteger(limit);
 }
 
+bool MDRaytracingPipeline::supports_native_secondary(uint32_t p_flags) {
+	// SceneShaderRaytracing emits MIXED_ALPHA only for nonprocedural scenes.
+	constexpr uint32_t opaque = 1u << 4;
+	constexpr uint32_t mixed = 1u << 5;
+	constexpr uint32_t guides = 1u << 6;
+	constexpr uint32_t wavefront = 1u << 9;
+	constexpr uint32_t shade = 1u << 10;
+	return (p_flags & (opaque | mixed | guides | wavefront | shade)) == (mixed | wavefront);
+}
+
+bool MDRaytracingPipeline::try_native_secondary(MTL::Device *p_device, const MDLibrary &p_library, uint32_t p_flags, MTL::Size p_local) {
+	if (!p_library.secondary_source || !supports_native_secondary(p_flags) || !uses_compute_lane || !hit_group_count ||
+			intersection_functions.size() != 1 || !p_local.width || !p_local.height || p_local.depth != 1) {
+		return false;
+	}
+
+	// Compile a separate entry point so a failure cannot invalidate main0,
+	// its shader cache entry, or another specialization of the same shader.
+	NS::Error *error = nullptr;
+	auto fallback = [&error](const char *p_stage) {
+		print_verbose(vformat("Metal RT: secondary query fallback (%s) %s", p_stage, error ? String::utf8(error->localizedDescription()->utf8String()) : String()));
+		return false;
+	};
+	auto options = NS::TransferPtr(MTL::CompileOptions::alloc()->init());
+	options->setLanguageVersion(p_library.secondary_version);
+	auto lib = NS::TransferPtr(p_device->newLibrary(p_library.secondary_source.get(), options.get(), &error));
+	if (!lib) {
+		return fallback("compile");
+	}
+	auto constants = NS::TransferPtr(MTL::FunctionConstantValues::alloc()->init());
+	constants->setConstantValue(&p_flags, MTL::DataTypeUInt, NS::UInteger(0));
+	auto kernel = NS::TransferPtr(lib->newFunction(MTLSTR("main0"), constants.get(), &error));
+	auto callback = NS::TransferPtr(lib->newFunction(MTLSTR("godot_accept_cutout"), constants.get(), &error));
+	if (!kernel || !callback) {
+		return fallback("specialization");
+	}
+	auto descriptor = NS::TransferPtr(MTL::ComputePipelineDescriptor::alloc()->init());
+	descriptor->setComputeFunction(kernel.get());
+	auto linked = NS::TransferPtr(MTL::LinkedFunctions::alloc()->init());
+	linked->setFunctions(NS::Array::array(callback.get()));
+	descriptor->setLinkedFunctions(linked.get());
+	auto pipeline = NS::TransferPtr(p_device->newComputePipelineState(descriptor.get(), MTL::PipelineOptionNone, nullptr, &error));
+	if (!pipeline || pipeline->maxTotalThreadsPerThreadgroup() < p_local.width * p_local.height) {
+		return fallback("link or workgroup size");
+	}
+
+	// The aggregate dispatches materials by instance ID. Its SBT has one
+	// entry for each shader slot plus the empty default slot.
+	auto desc = NS::TransferPtr(MTL::IntersectionFunctionTableDescriptor::alloc()->init());
+	desc->setFunctionCount(hit_group_count);
+	auto table = NS::TransferPtr(pipeline->newIntersectionFunctionTable(desc.get()));
+	auto handle = pipeline->functionHandle(callback.get());
+	if (!table || !handle) {
+		return fallback("intersection table");
+	}
+	for (uint32_t slot = 0; slot < hit_group_count; ++slot) {
+		table->setFunction(handle, slot);
+	}
+
+#ifdef DEBUG_ENABLED
+	secondary_reference = state;
+#endif
+	const String override_size = OS::get_singleton()->get_environment("GODOT_MTL_RT_TG");
+	threads_per_threadgroup = resolve_trace_threads(override_size, p_local, p_device->maxThreadsPerThreadgroup(), pipeline->maxTotalThreadsPerThreadgroup());
+	intersection_function_table = table;
+	intersection_function_count = hit_group_count;
+	state = pipeline;
+	print_verbose(vformat("Metal RT: native secondary cutouts active (flags=0x%x, slots=%d)", p_flags, hit_group_count));
+	return true;
+}
+
 bool MDRaytracingPipeline::create_compute_lane(MTL::Device *p_device, MTL::Function *p_function, MTL::Size p_local, String *r_error) {
 	state.reset();
 	intersection_function_table.reset();

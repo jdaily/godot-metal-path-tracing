@@ -1971,6 +1971,16 @@ void MDCommandBuffer::trace_rays(uint32_t p_width, uint32_t p_height, uint32_t p
 	trace_invocations += uint64_t(p_width) * p_height * p_depth;
 	_compute_set_dirty_state();
 
+	if (pipeline->intersection_function_table) {
+		compute.encoder->setIntersectionFunctionTable(pipeline->intersection_function_table.get(), MDRaytracingPipeline::TRACE_INTERSECTION_TABLE_BUFFER_INDEX);
+	}
+#ifdef DEBUG_ENABLED
+	const bool use_reference = pipeline->secondary_reference && OS::get_singleton()->get_environment("GODOT_MTL_RT_REFERENCE_SECONDARY") == "1";
+	if (use_reference) {
+		compute.encoder->setComputePipelineState(pipeline->secondary_reference.get());
+	}
+#endif
+
 	const MTL::Size local = pipeline->get_threads_per_threadgroup();
 	MTL::Size groups = MTL::Size(
 			(p_width + local.width - 1) / local.width,
@@ -1979,6 +1989,9 @@ void MDCommandBuffer::trace_rays(uint32_t p_width, uint32_t p_height, uint32_t p
 	compute.encoder->dispatchThreadgroups(groups, local);
 
 #ifdef DEBUG_ENABLED
+	if (use_reference) {
+		compute.encoder->setComputePipelineState(pipeline->state.get());
+	}
 	_profile_trace_encoder(p_width, p_height);
 	// Report the first actual dispatch, not merely device capability. The
 	// editor regression runner also verifies the resulting image pair.

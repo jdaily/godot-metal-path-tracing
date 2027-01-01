@@ -127,6 +127,8 @@ public:
 	// which classes were eligible, which the container records so cached MSL
 	// compiled for the other traversal lane can be rejected without re-parsing.
 	static TraversalLoweringResult apply_traversal_lowering(std::string &p_source, TraversalClassBits p_opaque_mode = TRAVERSAL_CLASS_OPAQUE_TRIANGLES);
+	// Specialize a private copy of a mixed wavefront kernel. On an ABI mismatch leave it untouched.
+	static bool make_native_secondary(std::string &r_source);
 	static const char *traversal_class_name(uint32_t p_class_bit);
 	static const char *traversal_class_status_name(TraversalClassStatus p_status);
 

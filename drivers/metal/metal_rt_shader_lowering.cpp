@@ -36,6 +36,150 @@
 
 #include <cstring>
 
+// This is a companion library. The normal main0 stays available even if
+// SPIRV-Cross changes its ABI or the Metal compiler rejects linked functions.
+bool MetalRTShaderLowering::make_native_secondary(std::string &r_source) {
+	const std::string &s = r_source;
+	constexpr const char *entry = "kernel void main0(constant spvDescriptorSetBuffer0& spvDescriptorSet0 [[buffer(0)]], device spvDescriptorSetBuffer1& spvDescriptorSet1 [[buffer(1)]], constant WavefrontDispatch& dispatch_data [[buffer(2)]], uint3 gl_GlobalInvocationID [[thread_position_in_grid]])";
+	const size_t kernel = s.find(entry);
+	if (kernel == std::string::npos || s.find("godot_use_mixed_intersector") == std::string::npos ||
+			s.find("constant uint RT_FLAGS_tmp [[function_constant(0)]]") == std::string::npos ||
+			s.find("[[function_constant(", s.find("[[function_constant(") + 1) != std::string::npos ||
+			s.find("godot_accept_cutout") != std::string::npos) {
+		return false;
+	}
+
+	// Reuse the aggregate's compiled material selection, including custom
+	// shaders. Only replace the load of the candidate from the query object.
+	const size_t accept = s.find("bool ray_query_candidate_accepts(");
+	const size_t query = s.find("& query, ", accept);
+	const size_t end = s.find("\n}", accept);
+	const size_t signature = s.find(")\n{", accept);
+	if (end >= kernel || query >= signature || signature >= end) {
+		return false;
+	}
+	std::string callback = "bool godot_accept_candidate(thread const ComputeHit& candidate_hit" + s.substr(query + strlen("& query"), end + 2 - query - strlen("& query"));
+	constexpr const char *load = "load_query_candidate_hit(query, param);";
+	const size_t pos = callback.find(load);
+	if (pos == std::string::npos) {
+		return false;
+	}
+	callback.replace(pos, strlen(load), "param = candidate_hit;");
+
+	// Derive the resource arguments from the call, never from numbered
+	// SPIRV-Cross temporaries. Reject other descriptor or query layouts.
+	constexpr const char *call = "store_intersection(";
+	const size_t store = s.find(call, kernel);
+	const size_t close = s.find(");", store);
+	const size_t tail = s.find(", rt_query, spvDescriptorSet0.cutout_scene, spvDescriptorSet0.tlas, (*spvDescriptorSet0.", store);
+	if (store == std::string::npos || close == std::string::npos || tail >= close ||
+			s.find(call, close) != std::string::npos || s.find('\n', store) < close) {
+		return false;
+	}
+	size_t args = store + strlen(call);
+	std::string local[3];
+	for (int i = 0; i < 3; ++i) {
+		const size_t next = s.find(", ", args);
+		if (next >= tail || next == args || s.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_", args) != next) {
+			return false;
+		}
+		local[i] = s.substr(args, next - args);
+		args = next + 2;
+	}
+	const size_t path = s.rfind(", ", close);
+	if (args >= tail || path <= tail || s.find(").paths[", kernel) >= store) {
+		return false;
+	}
+	const std::string paths = s.substr(path + 2, close - path - 2);
+	if (s.find(paths + ".paths[", kernel) >= store) {
+		return false;
+	}
+
+	callback += R"MSL(
+struct GodotCutoutRay {
+    constant spvDescriptorSetBuffer0 *globals;
+    device spvDescriptorSetBuffer1 *textures;
+    uint3 pixel;
+    float3 origin;
+    float3 direction;
+    float nearest;
+    bool tied;
+};
+using GodotCutoutTable = raytracing::intersection_function_table<raytracing::triangle_data, raytracing::instancing>;
+
+[[intersection(triangle, triangle_data, instancing)]]
+bool godot_accept_cutout(uint id [[user_instance_id]], uint primitive [[primitive_id]],
+        float2 bary [[barycentric_coord]], float distance [[distance]], bool front [[front_facing]],
+        ray_data GodotCutoutRay& ray [[payload]]) {
+    constant auto& spvDescriptorSet0 = *ray.globals;
+    spvDescriptorArray<texture2d<float>> bindless_textures {ray.textures->bindless_textures};
+    uint3 gl_GlobalInvocationID = ray.pixel;
+    float3 origin = ray.origin, direction = ray.direction;
+    ComputeHit hit = {};
+    hit.geometry_idx = id;
+    hit.primitive_idx = primitive;
+    hit.barycentrics = bary;
+    hit.t = distance;
+    hit.front_face = short(front);
+    bool accepted = godot_accept_candidate(hit, origin, direction, )MSL";
+	callback += s.substr(args, tail - args);
+	callback += R"MSL();
+    if (accepted && distance <= ray.nearest) {
+        ray.tied = distance == ray.nearest;
+        ray.nearest = distance;
+    }
+    return accepted;
+}
+
+)MSL";
+
+	// The mixed path already guarantees triangles only. Keep its opaque
+	// search, mask and query bound. At equal depth the hardware can pick the
+	// opposite side of a leaf. Let the original query break those ties.
+	std::string native = "if (dispatch_data.bounce != 0u) {\n";
+	native += "    float3 origin = " + local[1] + ", direction = " + local[2] + ";\n";
+	native += "    device auto& path = " + paths + ".paths[" + local[0] + "];\n";
+	native += R"MSL(
+    ComputeHit first = {};
+    bool opaque = godot_trace_material_intersector(origin, direction, 10000.f, 0x01u, first, spvDescriptorSet0.tlas);
+    float limit = opaque ? first.t : 10000.f;
+    raytracing::ray ray(origin, direction, 0.001f, limit);
+    GodotCutoutRay data = {&spvDescriptorSet0, &spvDescriptorSet1, gl_GlobalInvocationID, origin, direction, limit, false};
+    raytracing::intersector<raytracing::triangle_data, raytracing::instancing> trace;
+    trace.assume_geometry_type(raytracing::geometry_type::triangle);
+    trace.set_triangle_cull_mode(raytracing::triangle_cull_mode::back);
+    auto hit = trace.intersect(ray, spvDescriptorSet0.cutout_scene, 0x02u, godot_table, data);
+    bool cutout = hit.type == raytracing::intersection_type::triangle;
+    if (cutout && data.tied) {
+        ComputeHit tied_hit = {};
+        cutout = trace_material_query(origin, direction, limit, tied_hit, 0x02u, )MSL";
+	native += s.substr(args, path - args);
+	native += R"MSL();
+        if (cutout) { first = tied_hit; }
+    } else if (cutout) {
+        first.front_face = short(hit.triangle_front_facing);
+        first.t = hit.distance;
+        first.geometry_idx = hit.user_instance_id;
+        first.primitive_idx = hit.primitive_id;
+        first.barycentrics = hit.triangle_barycentric_coord;
+    }
+    if (opaque || cutout) {
+        path.state = first.front_face ? 3u : 4u;
+        path._distance = first.t;
+        path.indices = uint2(first.geometry_idx, first.primitive_idx);
+        path.barycentrics = first.barycentrics;
+    } else {
+        path.state = 2u;
+    }
+    return;
+}
+)MSL";
+	r_source.insert(store, native);
+	r_source.insert(kernel + strlen(entry) - 1, ", GodotCutoutTable godot_table [[buffer(3)]]");
+	r_source.insert(kernel, callback);
+	return true;
+}
+
 static size_t _msl_function_insert_pos(const std::string &p_source, size_t p_def_pos) {
 	size_t line_start = p_source.rfind('\n', p_def_pos);
 	line_start = (line_start == std::string::npos) ? 0 : line_start + 1;

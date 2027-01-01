@@ -60,6 +60,7 @@
 #include "drivers/metal/metal_rt_geometry.h"
 #include "drivers/metal/pixel_formats.h"
 #include "drivers/metal/rendering_context_driver_metal.h"
+#include "drivers/metal/metal_rt_shader_lowering.h"
 #include "drivers/metal/rendering_shader_container_metal.h"
 
 #include <Metal/Metal.hpp>
@@ -1354,6 +1355,20 @@ RDD::ShaderID RenderingDeviceDriverMetal::shader_create_from_container(const Ref
 			library = MDLibrary::create(cd, device, source.get(), options.get(), _shader_load_strategy);
 		}
 
+#ifdef MACOS_ENABLED
+		// Only hardware RT devices benefit from this traversal. Preserve the
+		// ordinary cached main0 for all other passes and for link failures.
+		if (shader.shader_stage == RDD::SHADER_STAGE_COMPUTE && source && shader_data.source_size &&
+				(shader_data.rt_traversal_applied_mask & MetalRTShaderLowering::TRAVERSAL_CLASS_OPAQUE_TRIANGLES) &&
+				device->supportsFamily(MTL::GPUFamilyApple9) && device->supportsRaytracing() && device->supportsFunctionPointers() &&
+				OS::get_singleton()->get_environment("GODOT_MTL_RT_NATIVE_SECONDARY") != "0") {
+			std::string alternate(source->utf8String());
+			if (MetalRTShaderLowering::make_native_secondary(alternate)) {
+				library->secondary_version = options->languageVersion();
+				library->secondary_source = NS::TransferPtr(NS::String::alloc()->init(alternate.c_str(), NS::UTF8StringEncoding));
+			}
+		}
+#endif
 		shader_cache_set_entry(shader_data.hash, cd);
 		libraries[shader.shader_stage] = library;
 	}
@@ -2775,6 +2790,21 @@ RDD::RaytracingPipelineID RenderingDeviceDriverMetal::raytracing_pipeline_create
 		const RDD::PipelineShader &raygen = p_shaders[p_raygen_shader_indices[0]];
 		MDComputeShader *compute_shader = (MDComputeShader *)raygen.shader.id;
 		VectorView<PipelineSpecializationConstant> specialization_constants = raygen.specialization_constants;
+		// Only the debug comparison needs two compiled pipelines. On a
+		// successful link skip the redundant query specialization entirely.
+		uint32_t flags = 0;
+		if (specialization_constants.size() == 1 && specialization_constants[0].constant_id == 0 &&
+				specialization_constants[0].type == PIPELINE_SPECIALIZATION_CONSTANT_TYPE_INT) {
+			flags = uint32_t(specialization_constants[0].int_value);
+		}
+#ifdef DEBUG_ENABLED
+		const bool compare = OS::get_singleton()->get_environment("GODOT_MTL_RT_COMPARE_SECONDARY") == "1";
+#else
+		constexpr bool compare = false;
+#endif
+		if (!compare && pipeline->try_native_secondary(device, *compute_shader->kernel, flags, compute_shader->local)) {
+			return RaytracingPipelineID(pipeline);
+		}
 		Result<NS::SharedPtr<MTL::Function>> function_or_err = _create_function(compute_shader->kernel.get(), MTLSTR("main0"), specialization_constants);
 		if (std::holds_alternative<Error>(function_or_err)) {
 			delete pipeline;
@@ -2784,6 +2814,9 @@ RDD::RaytracingPipelineID RenderingDeviceDriverMetal::raytracing_pipeline_create
 		if (!pipeline->create_compute_lane(device, function.get(), compute_shader->local, &error)) {
 			delete pipeline;
 			ERR_FAIL_V_MSG(RaytracingPipelineID(), vformat("Failed to create the Metal compute-lane raytracing pipeline: %s", error));
+		}
+		if (compare) {
+			pipeline->try_native_secondary(device, *compute_shader->kernel, flags, compute_shader->local);
 		}
 		return RaytracingPipelineID(pipeline);
 	}

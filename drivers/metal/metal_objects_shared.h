@@ -940,6 +940,10 @@ protected:
 	);
 
 public:
+	// Optional companion to a cached wavefront shader, shared by all its specializations.
+	NS::SharedPtr<NS::String> secondary_source;
+	MTL::LanguageVersion secondary_version = {};
+
 	virtual ~MDLibrary();
 
 	virtual MTL::Library *get_library() = 0;
@@ -1333,6 +1337,12 @@ public:
 
 	static MTL::Size resolve_trace_threads(const String &p_override, MTL::Size p_reflected, MTL::Size p_max_dimensions, NS::UInteger p_max_threads);
 	static NS::UInteger trace_thread_limit(const String &p_limit, MTL::Size p_local, NS::UInteger p_max_threads);
+
+#ifdef DEBUG_ENABLED
+	NS::SharedPtr<MTL::ComputePipelineState> secondary_reference;
+#endif
+	static bool supports_native_secondary(uint32_t p_flags);
+	bool try_native_secondary(MTL::Device *p_device, const MDLibrary &p_library, uint32_t p_flags, MTL::Size p_local);
 
 	/// Creates the compute pipeline state for a PATH_TRACER compute-lane kernel. The
 	/// function is the engine's re-expressed ray-query compute entry point and

@@ -654,6 +654,40 @@ TEST_CASE("[MetalRT] Shadow-only traversal preserves closest-hit queries and the
 	CHECK(source.find("trace_shadow_blocked_query(origin, direction, max_distance, 0x02u,") != std::string::npos);
 }
 
+TEST_CASE("[MetalRT] Secondary cutout lowering preserves primary and refuses drifted layouts") {
+	// Minimal SPIRV-Cross anchors. Exercise the rewrite without a GPU.
+	const std::string source = R"MSL(
+constant uint RT_FLAGS_tmp [[function_constant(0)]];
+constant bool godot_use_mixed_intersector = true;
+bool ray_query_candidate_accepts(thread const Query& query, thread const float3& origin, thread const float3& direction, device Material& data)
+{
+    ComputeHit param;
+    load_query_candidate_hit(query, param);
+    return accept_material(param, data);
+}
+kernel void main0(constant spvDescriptorSetBuffer0& spvDescriptorSet0 [[buffer(0)]], device spvDescriptorSetBuffer1& spvDescriptorSet1 [[buffer(1)]], constant WavefrontDispatch& dispatch_data [[buffer(2)]], uint3 gl_GlobalInvocationID [[thread_position_in_grid]])
+{
+    if ((*spvDescriptorSet0.m_741).paths[index].state == 0u) return;
+    store_intersection(p0, p1, p2, (*spvDescriptorSet0.m_81), rt_query, spvDescriptorSet0.cutout_scene, spvDescriptorSet0.tlas, (*spvDescriptorSet0.m_741));
+}
+)MSL";
+	std::string result = source;
+	REQUIRE(MetalRTShaderLowering::make_native_secondary(result));
+	CHECK(result.find("if (dispatch_data.bounce != 0u)") != std::string::npos);
+	CHECK(result.find("(*spvDescriptorSet0.m_741).paths[p0]") != std::string::npos);
+	CHECK(result.find("godot_accept_candidate(hit, origin, direction, (*spvDescriptorSet0.m_81))") != std::string::npos);
+	CHECK(result.find("if (cutout && data.tied)") != std::string::npos);
+	CHECK(result.find("store_intersection(p0, p1, p2,") != std::string::npos);
+	CHECK_FALSE(MetalRTShaderLowering::make_native_secondary(result));
+	for (const char *anchor : { "godot_use_mixed_intersector", "load_query_candidate_hit", "RT_FLAGS_tmp", "buffer(2)", "store_intersection", "rt_query", "cutout_scene", "m_741" }) {
+		std::string broken = source;
+		broken.erase(broken.find(anchor), 1);
+		std::string copy = broken;
+		CHECK_FALSE(MetalRTShaderLowering::make_native_secondary(copy));
+		CHECK(copy == broken);
+	}
+}
+
 TEST_CASE("[MetalRT] B2 production MSL rewrite injects closest-hit and shadow intersectors") {
 	std::string source = load_msl_rewrite_fixture("intersector_scene_fixture.metal");
 	REQUIRE_FALSE(source.empty());

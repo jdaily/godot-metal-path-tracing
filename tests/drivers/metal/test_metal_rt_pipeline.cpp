@@ -38,6 +38,17 @@ TEST_FORCE_LINK(test_metal_rt_pipeline)
 
 namespace TestMetalRTPipeline {
 
+TEST_CASE("[MetalRT] Native cutouts require a mixed triangle trace specialization") {
+	const uint32_t mixed = 1u << 5;
+	const uint32_t wavefront = 1u << 9;
+	const uint32_t trace = mixed | wavefront;
+	CHECK(MDRaytracingPipeline::supports_native_secondary(trace));
+	CHECK(MDRaytracingPipeline::supports_native_secondary(trace | 2u | (1u << 21) | (2u << 29)));
+	for (uint32_t other : { 0u, mixed, wavefront, trace | (1u << 4), trace | (1u << 6), trace | (1u << 10) }) {
+		CHECK_FALSE(MDRaytracingPipeline::supports_native_secondary(other));
+	}
+}
+
 TEST_CASE("[MetalRT] Trace threadgroups respect device and compiled pipeline limits") {
 	const MTL::Size reflected(8, 8, 1);
 	const MTL::Size limits(32, 16, 1);
