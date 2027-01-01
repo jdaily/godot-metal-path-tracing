@@ -265,6 +265,20 @@ TEST_CASE("[MetalRT] Packs and validates TLAS instance records") {
 	CHECK_FALSE(metal_instance.write(instance));
 }
 
+TEST_CASE("[MetalRT] Only static BLAS builds can retire scratch with their frame") {
+	MTL::AccelerationStructureSizes sizes = {};
+	NS::SharedPtr<MTL::AccelerationStructureDescriptor> geometry = NS::TransferPtr(MTL::PrimitiveAccelerationStructureDescriptor::alloc()->init());
+	NS::SharedPtr<MTL::AccelerationStructureDescriptor> instances = NS::TransferPtr(MTL::InstanceAccelerationStructureDescriptor::alloc()->init());
+	BitField<RDD::AccelerationStructureFlagBits> flags = {};
+	CHECK(MDAccelerationStructure(MDAccelerationStructure::Type::BLAS, geometry, sizes, flags).uses_transient_scratch());
+	CHECK_FALSE(MDAccelerationStructure(MDAccelerationStructure::Type::TLAS, instances, sizes, flags).uses_transient_scratch());
+	flags.set_flag(RDD::ACCELERATION_STRUCTURE_ALLOW_COMPACTION_BIT);
+	CHECK(MDAccelerationStructure(MDAccelerationStructure::Type::BLAS, geometry, sizes, flags).uses_transient_scratch());
+	flags.set_flag(RDD::ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT);
+	CHECK_FALSE(MDAccelerationStructure(MDAccelerationStructure::Type::BLAS, geometry, sizes, flags).uses_transient_scratch());
+	CHECK_FALSE(MDAccelerationStructure(MDAccelerationStructure::Type::BLAS, 8192).uses_transient_scratch());
+}
+
 TEST_CASE("[MetalRT] Backend placeholders own descriptors and preserve metadata") {
 	MTL::AccelerationStructureSizes sizes = {};
 	sizes.accelerationStructureSize = 8192;

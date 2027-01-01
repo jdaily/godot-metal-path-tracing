@@ -1971,15 +1971,40 @@ void MDCommandBuffer::trace_rays(uint32_t p_width, uint32_t p_height, uint32_t p
 	trace_invocations += uint64_t(p_width) * p_height * p_depth;
 	_compute_set_dirty_state();
 
-	if (pipeline->intersection_function_table) {
-		compute.encoder->setIntersectionFunctionTable(pipeline->intersection_function_table.get(), MDRaytracingPipeline::TRACE_INTERSECTION_TABLE_BUFFER_INDEX);
-	}
+	MTL::ComputePipelineState *override_state = nullptr;
+	MTL::IntersectionFunctionTable *table = pipeline->intersection_function_table.get();
+	bool dedicated = pipeline->dedicated_secondary.get() != nullptr;
 #ifdef DEBUG_ENABLED
-	const bool use_reference = pipeline->secondary_reference && OS::get_singleton()->get_environment("GODOT_MTL_RT_REFERENCE_SECONDARY") == "1";
-	if (use_reference) {
-		compute.encoder->setComputePipelineState(pipeline->secondary_reference.get());
+	if (pipeline->secondary_reference) {
+		const String reference = OS::get_singleton()->get_environment("GODOT_MTL_RT_REFERENCE_SECONDARY");
+		if (reference == "1") {
+			override_state = pipeline->secondary_reference.get();
+			table = nullptr;
+		}
+		dedicated = dedicated && reference != "1" && reference != "2";
 	}
 #endif
+	// Only the verified WavefrontDispatch layout has this companion. The
+	// first member is the bounce and the third is this strip's row count.
+	if (dedicated && push_constant_data_len == 4 * sizeof(uint32_t)) {
+		uint32_t dispatch[4];
+		memcpy(dispatch, push_constant_data, sizeof(dispatch));
+		if (dispatch[0] != 0 && dispatch[2] == p_height) {
+			override_state = pipeline->dedicated_secondary.get();
+			table = pipeline->dedicated_table.get();
+#ifdef DEBUG_ENABLED
+			if (profile_pending && pipeline->secondary_reference) {
+				fprintf(stderr, "METAL_RT_SECONDARY bounce=%u rows=%u\n", dispatch[0], p_height);
+			}
+#endif
+		}
+	}
+	if (override_state) {
+		compute.encoder->setComputePipelineState(override_state);
+	}
+	if (table) {
+		compute.encoder->setIntersectionFunctionTable(table, MDRaytracingPipeline::TRACE_INTERSECTION_TABLE_BUFFER_INDEX);
+	}
 
 	const MTL::Size local = pipeline->get_threads_per_threadgroup();
 	MTL::Size groups = MTL::Size(
@@ -1988,10 +2013,10 @@ void MDCommandBuffer::trace_rays(uint32_t p_width, uint32_t p_height, uint32_t p
 			(p_depth + local.depth - 1) / local.depth);
 	compute.encoder->dispatchThreadgroups(groups, local);
 
-#ifdef DEBUG_ENABLED
-	if (use_reference) {
+	if (override_state) {
 		compute.encoder->setComputePipelineState(pipeline->state.get());
 	}
+#ifdef DEBUG_ENABLED
 	_profile_trace_encoder(p_width, p_height);
 	// Report the first actual dispatch, not merely device capability. The
 	// editor regression runner also verifies the resulting image pair.

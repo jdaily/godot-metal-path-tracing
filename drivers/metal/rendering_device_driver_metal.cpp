@@ -1363,7 +1363,9 @@ RDD::ShaderID RenderingDeviceDriverMetal::shader_create_from_container(const Ref
 				device->supportsFamily(MTL::GPUFamilyApple9) && device->supportsRaytracing() && device->supportsFunctionPointers() &&
 				OS::get_singleton()->get_environment("GODOT_MTL_RT_NATIVE_SECONDARY") != "0") {
 			std::string alternate(source->utf8String());
-			if (MetalRTShaderLowering::make_native_secondary(alternate)) {
+			const bool dedicated = OS::get_singleton()->get_environment("GODOT_MTL_RT_DEDICATED_SECONDARY") == "1";
+			if (MetalRTShaderLowering::make_native_secondary(alternate, dedicated)) {
+				library->has_dedicated_secondary = dedicated && alternate.find("kernel void godot_secondary(") != std::string::npos;
 				library->secondary_version = options->languageVersion();
 				library->secondary_source = NS::TransferPtr(NS::String::alloc()->init(alternate.c_str(), NS::UTF8StringEncoding));
 			}
@@ -2723,6 +2725,12 @@ void RenderingDeviceDriverMetal::acceleration_structure_free(RDD::AccelerationSt
 	MDAccelerationStructure *accel_info = (MDAccelerationStructure *)p_acceleration_structure.id;
 	ERR_FAIL_NULL_MSG(accel_info, "Metal acceleration structure input parameter is not valid.");
 	memdelete(accel_info);
+}
+
+bool RenderingDeviceDriverMetal::blas_uses_transient_scratch(AccelerationStructureID p_blas) const {
+	const MDAccelerationStructure *blas = (const MDAccelerationStructure *)p_blas.id;
+	ERR_FAIL_NULL_V(blas, false);
+	return blas->uses_transient_scratch();
 }
 
 uint32_t RenderingDeviceDriverMetal::acceleration_structure_get_scratch_size_bytes(AccelerationStructureID p_acceleration_structure) {

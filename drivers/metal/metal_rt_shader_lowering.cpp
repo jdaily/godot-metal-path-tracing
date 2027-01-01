@@ -38,14 +38,14 @@
 
 // This is a companion library. The normal main0 stays available even if
 // SPIRV-Cross changes its ABI or the Metal compiler rejects linked functions.
-bool MetalRTShaderLowering::make_native_secondary(std::string &r_source) {
+bool MetalRTShaderLowering::make_native_secondary(std::string &r_source, bool p_split) {
 	const std::string &s = r_source;
 	constexpr const char *entry = "kernel void main0(constant spvDescriptorSetBuffer0& spvDescriptorSet0 [[buffer(0)]], device spvDescriptorSetBuffer1& spvDescriptorSet1 [[buffer(1)]], constant WavefrontDispatch& dispatch_data [[buffer(2)]], uint3 gl_GlobalInvocationID [[thread_position_in_grid]])";
 	const size_t kernel = s.find(entry);
 	if (kernel == std::string::npos || s.find("godot_use_mixed_intersector") == std::string::npos ||
 			s.find("constant uint RT_FLAGS_tmp [[function_constant(0)]]") == std::string::npos ||
 			s.find("[[function_constant(", s.find("[[function_constant(") + 1) != std::string::npos ||
-			s.find("godot_accept_cutout") != std::string::npos) {
+			s.find("godot_accept_cutout") != std::string::npos || s.find("kernel void godot_secondary(") != std::string::npos) {
 		return false;
 	}
 
@@ -136,7 +136,7 @@ bool godot_accept_cutout(uint id [[user_instance_id]], uint primitive [[primitiv
 	// The mixed path already guarantees triangles only. Keep its opaque
 	// search, mask and query bound. At equal depth the hardware can pick the
 	// opposite side of a leaf. Let the original query break those ties.
-	std::string native = "if (dispatch_data.bounce != 0u) {\n";
+	std::string native = "{\n";
 	native += "    float3 origin = " + local[1] + ", direction = " + local[2] + ";\n";
 	native += "    device auto& path = " + paths + ".paths[" + local[0] + "];\n";
 	native += R"MSL(
@@ -174,7 +174,32 @@ bool godot_accept_cutout(uint id [[user_instance_id]], uint primitive [[primitiv
     return;
 }
 )MSL";
-	r_source.insert(store, native);
+	// Emit a second kernel from the same hit test. Keep strip-local addressing
+	// and global pixel conventions exactly as in the original wavefront entry.
+	if (p_split && s.find("struct WavefrontDispatch\n{\n    uint bounce;\n    uint row;\n    uint rows;\n    uint pad2;\n};") != std::string::npos &&
+			s.find("uint path_index = (gl_GlobalInvocationID.y * image_size.x) + pixel.x;", kernel) < store &&
+			s.find(paths + ".paths[path_index].state == 0u", kernel) < store) {
+		std::string split(entry);
+		split.replace(split.find("main0"), 5, "godot_secondary");
+		split.pop_back();
+		split += R"MSL(, GodotCutoutTable godot_table [[buffer(3)]])
+{
+    uint2 pixel = gl_GlobalInvocationID.xy;
+    if (pixel.y >= dispatch_data.rows) { return; }
+    pixel.y += dispatch_data.row;
+    uint2 image_size = uint2(spvDescriptorSet0.image.get_width(), spvDescriptorSet0.image.get_height());
+    if (any(pixel >= image_size)) { return; }
+    spvDescriptorArray<texture2d<float>> bindless_textures {spvDescriptorSet1.bindless_textures};
+    raytracing::intersection_query<raytracing::instancing, raytracing::triangle_data> rt_query;
+)MSL";
+		split += "    uint " + local[0] + " = gl_GlobalInvocationID.y * image_size.x + pixel.x;\n";
+		split += "    device auto& stored = " + paths + ".paths[" + local[0] + "];\n";
+		split += "    if (stored.state == 0u) { return; }\n";
+		split += "    float3 " + local[1] + " = float3(stored.origin), " + local[2] + " = float3(stored.direction);\n";
+		split += native + "}\n";
+		callback += split;
+	}
+	r_source.insert(store, "if (dispatch_data.bounce != 0u) " + native);
 	r_source.insert(kernel + strlen(entry) - 1, ", GodotCutoutTable godot_table [[buffer(3)]]");
 	r_source.insert(kernel, callback);
 	return true;

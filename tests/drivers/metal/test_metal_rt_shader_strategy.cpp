@@ -679,6 +679,26 @@ kernel void main0(constant spvDescriptorSetBuffer0& spvDescriptorSet0 [[buffer(0
 	CHECK(result.find("if (cutout && data.tied)") != std::string::npos);
 	CHECK(result.find("store_intersection(p0, p1, p2,") != std::string::npos);
 	CHECK_FALSE(MetalRTShaderLowering::make_native_secondary(result));
+	CHECK(result.find("kernel void godot_secondary(") == std::string::npos);
+
+	std::string drift = source;
+	REQUIRE(MetalRTShaderLowering::make_native_secondary(drift, true));
+	CHECK(drift == result);
+
+	std::string dedicated = "struct WavefrontDispatch\n{\n    uint bounce;\n    uint row;\n    uint rows;\n    uint pad2;\n};\n" + source;
+	dedicated.replace(dedicated.find(".paths[index]"), strlen(".paths[index]"), ".paths[path_index]");
+	dedicated.insert(dedicated.find("    if (("), "    uint path_index = (gl_GlobalInvocationID.y * image_size.x) + pixel.x;\n");
+	REQUIRE(MetalRTShaderLowering::make_native_secondary(dedicated, true));
+	const size_t secondary = dedicated.find("kernel void godot_secondary(");
+	const size_t combined = dedicated.find("kernel void main0(");
+	REQUIRE(secondary < combined);
+	const std::string body = dedicated.substr(secondary, combined - secondary);
+	CHECK(body.find("stored.state == 0u") != std::string::npos);
+	CHECK(body.find("pixel.y += dispatch_data.row") != std::string::npos);
+	CHECK(body.find("uint p0 = gl_GlobalInvocationID.y * image_size.x + pixel.x") != std::string::npos);
+	CHECK(body.find("cutout && data.tied") != std::string::npos);
+	CHECK(body.find("dispatch_data.bounce") == std::string::npos);
+	CHECK(body.find("store_intersection(") == std::string::npos);
 	for (const char *anchor : { "godot_use_mixed_intersector", "load_query_candidate_hit", "RT_FLAGS_tmp", "buffer(2)", "store_intersection", "rt_query", "cutout_scene", "m_741" }) {
 		std::string broken = source;
 		broken.erase(broken.find(anchor), 1);

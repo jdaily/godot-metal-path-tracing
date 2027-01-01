@@ -318,7 +318,9 @@ Error RenderingDevice::_acceleration_structure_scratch_buffer_create(Acceleratio
 		p_acceleration_structure->scratch_buffer = driver->buffer_create(scratch_size, RDD::BUFFER_USAGE_STORAGE_BIT | RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT, RDD::MEMORY_ALLOCATION_TYPE_GPU, frames_drawn);
 		ERR_FAIL_COND_V(!p_acceleration_structure->scratch_buffer, ERR_CANT_CREATE);
 
-		buffer_memory.add(scratch_size);
+		// Account for the same allocation size used at disposal. Metal rounds
+		// small scratch buffers up to the device allocation granularity.
+		buffer_memory.add(driver->buffer_get_allocation_size(p_acceleration_structure->scratch_buffer));
 	}
 
 	return OK;
@@ -557,6 +559,22 @@ Error RenderingDevice::blas_build(RID p_blas) {
 	ERR_FAIL_COND_V(err != OK, err);
 
 	draw_graph.add_blas_build(blas->driver_id, blas->scratch_buffer, blas->draw_tracker, blas->draw_trackers);
+
+	// The graph records the buffer ID by value. Retire it only after this
+	// frame's fence, even if the BLAS is rebuilt, compacted or freed first.
+	// Each concurrent build gets its own allocation. The next build will
+	// acquire fresh scratch, while refittable structures keep theirs.
+	if (driver->blas_uses_transient_scratch(blas->driver_id)) {
+		const uint64_t bytes = driver->buffer_get_allocation_size(blas->scratch_buffer);
+		if (bytes <= UINT32_MAX) {
+			Buffer pending;
+			pending.driver_id = blas->scratch_buffer;
+			pending.size = uint32_t(bytes);
+			frames[frame].buffers_to_dispose_of.push_back(pending);
+			blas->scratch_buffer = RDD::BufferID();
+			frames_pending_resources_for_processing = uint32_t(frames.size());
+		}
+	}
 
 	blas->invalidated = false;
 	_blas_remove_tlas_dependencies(blas, p_blas);

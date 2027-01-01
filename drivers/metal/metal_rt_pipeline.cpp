@@ -240,13 +240,20 @@ bool MDRaytracingPipeline::try_native_secondary(MTL::Device *p_device, const MDL
 	// entry for each shader slot plus the empty default slot.
 	auto desc = NS::TransferPtr(MTL::IntersectionFunctionTableDescriptor::alloc()->init());
 	desc->setFunctionCount(hit_group_count);
-	auto table = NS::TransferPtr(pipeline->newIntersectionFunctionTable(desc.get()));
-	auto handle = pipeline->functionHandle(callback.get());
-	if (!table || !handle) {
+	auto make_table = [&](MTL::ComputePipelineState *p_state) -> NS::SharedPtr<MTL::IntersectionFunctionTable> {
+		auto result = NS::TransferPtr(p_state->newIntersectionFunctionTable(desc.get()));
+		auto handle = p_state->functionHandle(callback.get());
+		if (!result || !handle) {
+			return {};
+		}
+		for (uint32_t slot = 0; slot < hit_group_count; ++slot) {
+			result->setFunction(handle, slot);
+		}
+		return result;
+	};
+	auto table = make_table(pipeline.get());
+	if (!table) {
 		return fallback("intersection table");
-	}
-	for (uint32_t slot = 0; slot < hit_group_count; ++slot) {
-		table->setFunction(handle, slot);
 	}
 
 #ifdef DEBUG_ENABLED
@@ -254,6 +261,26 @@ bool MDRaytracingPipeline::try_native_secondary(MTL::Device *p_device, const MDL
 #endif
 	const String override_size = OS::get_singleton()->get_environment("GODOT_MTL_RT_TG");
 	threads_per_threadgroup = resolve_trace_threads(override_size, p_local, p_device->maxThreadsPerThreadgroup(), pipeline->maxTotalThreadsPerThreadgroup());
+
+	// Each linked kernel needs its own handles. If the dedicated kernel
+	// cannot run the same threadgroup, keep the combined native path.
+	if (p_library.has_dedicated_secondary) {
+		auto fn = NS::TransferPtr(lib->newFunction(MTLSTR("godot_secondary"), constants.get(), &error));
+		if (fn) {
+			descriptor->setComputeFunction(fn.get());
+			auto split = NS::TransferPtr(p_device->newComputePipelineState(descriptor.get(), MTL::PipelineOptionNone, nullptr, &error));
+			if (split && split->maxTotalThreadsPerThreadgroup() >= threads_per_threadgroup.width * threads_per_threadgroup.height) {
+				dedicated_table = make_table(split.get());
+				if (dedicated_table) {
+					dedicated_secondary = split;
+					print_verbose(vformat("Metal RT: dedicated secondary linked (flags=0x%x, slots=%d)", p_flags, hit_group_count));
+				}
+			}
+		}
+		if (!dedicated_secondary) {
+			print_verbose("Metal RT: dedicated secondary unavailable, using combined native kernel");
+		}
+	}
 	intersection_function_table = table;
 	intersection_function_count = hit_group_count;
 	state = pipeline;

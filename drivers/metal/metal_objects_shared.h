@@ -942,6 +942,7 @@ protected:
 public:
 	// Optional companion to a cached wavefront shader, shared by all its specializations.
 	NS::SharedPtr<NS::String> secondary_source;
+	bool has_dedicated_secondary = false;
 	MTL::LanguageVersion secondary_version = {};
 
 	virtual ~MDLibrary();
@@ -1341,6 +1342,8 @@ public:
 #ifdef DEBUG_ENABLED
 	NS::SharedPtr<MTL::ComputePipelineState> secondary_reference;
 #endif
+	NS::SharedPtr<MTL::ComputePipelineState> dedicated_secondary;
+	NS::SharedPtr<MTL::IntersectionFunctionTable> dedicated_table;
 	static bool supports_native_secondary(uint32_t p_flags);
 	bool try_native_secondary(MTL::Device *p_device, const MDLibrary &p_library, uint32_t p_flags, MTL::Size p_local);
 
@@ -1427,6 +1430,10 @@ public:
 	/// encoder that intersects this TLAS; the descriptor's BLAS array retains
 	/// the objects these raw pointers reference.
 	LocalVector<MTL::AccelerationStructure *> resident_blases;
+
+	bool uses_transient_scratch() const {
+		return type == Type::BLAS && descriptor.get() && !flags.has_flag(RDD::ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT);
+	}
 
 	static MTL::AccelerationStructureUsage usage_from_flags(BitField<RDD::AccelerationStructureFlagBits> p_flags) {
 		MTL::AccelerationStructureUsage usage = MTL::AccelerationStructureUsageNone;

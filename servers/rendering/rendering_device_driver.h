@@ -816,6 +816,9 @@ public:
 	virtual void acceleration_structure_instance_write(uint8_t *r_driver_instance, const AccelerationStructureInstance &p_instance) = 0;
 	virtual void acceleration_structure_free(AccelerationStructureID p_acceleration_structure) = 0;
 	virtual uint32_t acceleration_structure_get_scratch_size_bytes(AccelerationStructureID p_acceleration_structure) = 0;
+	// A transient build allocation belongs to the submitting frame once
+	// recorded. The driver must be able to rebuild with different scratch.
+	virtual bool blas_uses_transient_scratch(AccelerationStructureID p_blas) const { return false; }
 
 	// BLAS compaction (optional). Drivers without support keep the defaults; a
 	// zero compacted size disables compaction upstream.
