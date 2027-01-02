@@ -36,9 +36,72 @@
 
 #include <cstring>
 
+static size_t _msl_function_insert_pos(const std::string &p_source, size_t p_def_pos) {
+	size_t line_start = p_source.rfind('\n', p_def_pos);
+	line_start = (line_start == std::string::npos) ? 0 : line_start + 1;
+	if (line_start >= 2) {
+		size_t prev_line_start = p_source.rfind('\n', line_start - 2);
+		prev_line_start = (prev_line_start == std::string::npos) ? 0 : prev_line_start + 1;
+		if (p_source.compare(prev_line_start, strlen("static"), "static") == 0 &&
+				p_source.find("__attribute__", prev_line_start) < line_start) {
+			return prev_line_start;
+		}
+	}
+	return line_start;
+}
+
+// A visibility ray needs any accepted blocker. The complete TLAS preserves
+// the per-instance opaque flag, so its opaque triangles need no callback.
+// Reuse the exact cutout test compiled for this scene. Keep the explicit
+// opaque-shadow mode and leave both closest-hit searches untouched.
+static bool _install_shadow_intersector(std::string &r_source, size_t p_kernel, const std::string &p_callback) {
+	const size_t shadow = r_source.find("bool trace_shadow_blocked(");
+	constexpr const char *search = "if (godot_trace_shadow_blocked_intersector(origin, direction, max_distance, 0x01u, tlas))\n"
+								   "        {\n"
+								   "            return true;\n"
+								   "        }\n"
+								   "        return trace_shadow_blocked_query(origin, direction, max_distance, 0x02u,";
+	const size_t start = r_source.find(search, shadow);
+	const size_t end = r_source.find(");", start);
+	const size_t invocation = r_source.find("uint3 gl_GlobalInvocationID [[thread_position_in_grid]]", p_kernel);
+	if (shadow >= start || start >= end || end >= p_kernel || invocation == std::string::npos ||
+			r_source.find('\n', start + strlen(search)) < end || r_source.find("godot_pixel") != std::string::npos) {
+		return false;
+	}
+
+	// Thread the original strip-local pixel and material arguments through
+	// the three helpers. Refuse overloads, multiple uses and ABI drift.
+	std::string result = r_source;
+	result.insert(invocation, "GodotCutoutTable godot_table [[buffer(3)]], ");
+	result.replace(start, end + 2 - start, R"MSL(raytracing::ray shadow(origin, direction, 0.001f, max_distance);
+        GodotCutoutRay data = {&spvDescriptorSet0, &spvDescriptorSet1, godot_pixel, origin, direction, max_distance, false};
+        raytracing::intersector<raytracing::triangle_data, raytracing::instancing> trace;
+        trace.assume_geometry_type(raytracing::geometry_type::triangle);
+        trace.set_triangle_cull_mode(raytracing::triangle_cull_mode::back);
+        trace.accept_any_intersection(true);
+        auto blocker = trace.intersect(shadow, tlas, 0x03u, godot_table, data);
+        return blocker.type == raytracing::intersection_type::triangle;)MSL");
+	for (const char *name : { "trace_shadow_blocked(", "lights_trace_shadow_ray(", "lights_evaluate_direct_lighting(" }) {
+		const size_t decl = result.find(name, shadow);
+		if (decl == std::string::npos || result.compare(decl + strlen(name), strlen("thread const "), "thread const ") != 0) {
+			return false;
+		}
+		const size_t call = result.find(name, decl + strlen(name));
+		if (call == std::string::npos || result.find(name, call + strlen(name)) != std::string::npos) {
+			return false;
+		}
+		const bool in_kernel = call > result.find("kernel void main0(");
+		result.insert(call + strlen(name), in_kernel ? "godot_table, spvDescriptorSet0, spvDescriptorSet1, gl_GlobalInvocationID, " : "godot_table, spvDescriptorSet0, spvDescriptorSet1, godot_pixel, ");
+		result.insert(decl + strlen(name), "GodotCutoutTable godot_table, constant spvDescriptorSetBuffer0& spvDescriptorSet0, device spvDescriptorSetBuffer1& spvDescriptorSet1, uint3 godot_pixel, ");
+	}
+	result.insert(_msl_function_insert_pos(result, shadow), p_callback);
+	r_source.swap(result);
+	return true;
+}
+
 // This is a companion library. The normal main0 stays available even if
 // SPIRV-Cross changes its ABI or the Metal compiler rejects linked functions.
-bool MetalRTShaderLowering::make_native_secondary(std::string &r_source, bool p_split, bool p_compact, bool p_short_payload) {
+static bool _make_native_cutouts(std::string &r_source, bool p_split, bool p_compact, bool p_short_payload, bool p_shadows) {
 	const std::string &s = r_source;
 	constexpr const char *entry = "kernel void main0(constant spvDescriptorSetBuffer0& spvDescriptorSet0 [[buffer(0)]], device spvDescriptorSetBuffer1& spvDescriptorSet1 [[buffer(1)]], constant WavefrontDispatch& dispatch_data [[buffer(2)]], uint3 gl_GlobalInvocationID [[thread_position_in_grid]])";
 	const size_t kernel = s.find(entry);
@@ -99,7 +162,7 @@ bool MetalRTShaderLowering::make_native_secondary(std::string &r_source, bool p_
 	// Only the dedicated kernel has a live, immutable source ray in the
 	// path buffer for every lane. Its intersection function can recover
 	// the original float vectors on demand instead of carrying both.
-	auto make_traversal = [&](bool p_short) {
+	auto add_callback = [&](bool p_short) {
 		const std::string payload = p_short ? "GodotShortRay" : "GodotCutoutRay";
 		callback += "\nstruct " + payload + R"MSL( {
     constant spvDescriptorSetBuffer0 *globals;
@@ -146,6 +209,15 @@ bool )MSL";
 
 )MSL";
 
+		return payload;
+	};
+	if (p_shadows) {
+		add_callback(false);
+		return _install_shadow_intersector(r_source, kernel, callback);
+	}
+
+	auto make_traversal = [&](bool p_short) {
+		const std::string payload = add_callback(p_short);
 		// The mixed path already guarantees triangles only. Keep its opaque
 		// search, mask and query bound. At equal depth the hardware can pick the
 		// opposite side of a leaf. Let the original query break those ties.
@@ -257,6 +329,14 @@ bool )MSL";
 	return true;
 }
 
+bool MetalRTShaderLowering::make_native_secondary(std::string &r_source, bool p_split, bool p_compact, bool p_short_payload) {
+	return _make_native_cutouts(r_source, p_split, p_compact, p_short_payload, false);
+}
+
+bool MetalRTShaderLowering::make_native_shadows(std::string &r_source) {
+	return _make_native_cutouts(r_source, false, false, false, true);
+}
+
 // Compile only as an alternate Metal shading kernel. The normal dispatch,
 // including the guide and all intersection pipelines, keeps its original ABI.
 bool MetalRTShaderLowering::make_grouped_shade(std::string &r_source) {
@@ -264,6 +344,7 @@ bool MetalRTShaderLowering::make_grouped_shade(std::string &r_source) {
 	const size_t entry = r_source.find("kernel void main0(");
 	const size_t start = r_source.find(invocation, entry);
 	if (entry == std::string::npos || start == std::string::npos ||
+			r_source.find("struct WavefrontDispatch\n{\n    uint bounce;\n    uint row;\n    uint rows;\n    uint pad2;\n};") >= entry ||
 			r_source.find("constant WavefrontDispatch& dispatch_data [[buffer(2)]]", entry) >= start ||
 			r_source.find("uint path_index = (gl_GlobalInvocationID.y * image_size.x) + pixel.x;", start) == std::string::npos ||
 			r_source.find("uint material_id;") >= entry || r_source.find("uint dispatch_index;") >= entry) {
@@ -287,50 +368,44 @@ bool MetalRTShaderLowering::make_grouped_shade(std::string &r_source) {
 	if (materials.empty() || paths.empty()) {
 		return false;
 	}
+	// Each key reserves eight bits for the original lane. Truncating a
+	// material ID can only change the order, never which material is read.
+	static_assert(GROUPED_SHADE_SIDE * GROUPED_SHADE_SIDE == 256);
 	std::string code = R"MSL(uint3 original_id [[thread_position_in_grid]], uint lane [[thread_index_in_threadgroup]])
 {
-    threadgroup uint keys[64];
-    threadgroup uint2 pixels[64];
-    uint width = spvDescriptorSet0.image.get_width();
-    bool inside = original_id.x < width && original_id.y < dispatch_data.rows &&
-            original_id.y + dispatch_data.row < spvDescriptorSet0.image.get_height();
-    uint key = 0xffffffffu;
-    if (inside) {
-        device const auto& source_path = spvDescriptorSet0.)MSL" + paths + R"MSL(->paths[original_id.y * width + original_id.x];
-        if (source_path.state == 3u || source_path.state == 4u) {
-            device const auto& material = spvDescriptorSet0.)MSL" + materials + R"MSL(->materials[source_path.indices.x];
-            key = (min(material.dispatch_index, 253u) << 24u) | (material.material_id & 0xffffffu);
-        } else if (source_path.state == 2u) {
-            key = 0xfe000000u;
+    threadgroup uint keys[256];
+    threadgroup uint2 pixels[256];
+    uint3 gl_GlobalInvocationID = original_id;
+    // Primary hits are already coherent. This branch is uniform across the group.
+    if (dispatch_data.bounce != 0u) {
+        uint width = spvDescriptorSet0.image.get_width();
+        bool inside = original_id.x < width && original_id.y < dispatch_data.rows &&
+                original_id.y + dispatch_data.row < spvDescriptorSet0.image.get_height();
+        uint key = 0xffffff00u;
+        if (inside) {
+            device const auto& source_path = spvDescriptorSet0.)MSL" + paths + R"MSL(->paths[original_id.y * width + original_id.x];
+            if (source_path.state == 3u || source_path.state == 4u) {
+                device const auto& material = spvDescriptorSet0.)MSL" + materials + R"MSL(->materials[source_path.indices.x];
+                key = (min(material.dispatch_index, 253u) << 24u) | ((material.material_id & 0xffffu) << 8u);
+            } else if (source_path.state == 2u) {
+                key = 0xfe000000u;
+            }
         }
+        // Finish all path reads before another lane can write the same pixel.
+        key |= lane;
+        keys[lane] = key;
+        threadgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_device);
+        uint rank = 0u;
+        for (uint i = 0; i < 256u; ++i) {
+            rank += uint(keys[i] < key);
+        }
+        pixels[rank] = original_id.xy;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        gl_GlobalInvocationID.xy = pixels[lane];
     }
-    keys[lane] = key;
-    threadgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_device);
-    // The original lane breaks every tie, including padding and key collisions.
-    uint rank = 0;
-    for (uint i = 0; i < 64; ++i) {
-        rank += uint(keys[i] < key || (keys[i] == key && i < lane));
-    }
-    pixels[rank] = original_id.xy;
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    uint3 gl_GlobalInvocationID = uint3(pixels[lane], 0u);
 )MSL";
 	r_source.replace(start, strlen(invocation), code);
 	return true;
-}
-
-static size_t _msl_function_insert_pos(const std::string &p_source, size_t p_def_pos) {
-	size_t line_start = p_source.rfind('\n', p_def_pos);
-	line_start = (line_start == std::string::npos) ? 0 : line_start + 1;
-	if (line_start >= 2) {
-		size_t prev_line_start = p_source.rfind('\n', line_start - 2);
-		prev_line_start = (prev_line_start == std::string::npos) ? 0 : prev_line_start + 1;
-		if (p_source.compare(prev_line_start, strlen("static"), "static") == 0 &&
-				p_source.find("__attribute__", prev_line_start) < line_start) {
-			return prev_line_start;
-		}
-	}
-	return line_start;
 }
 
 static bool _msl_inject_after_function_brace(std::string &r_source, const char *p_signature_start, const char *p_block) {

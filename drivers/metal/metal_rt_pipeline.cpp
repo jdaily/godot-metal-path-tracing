@@ -28,6 +28,7 @@
 /**************************************************************************/
 
 #include "metal_objects_shared.h"
+#include "metal_rt_shader_lowering.h"
 
 #include "core/os/os.h"
 
@@ -200,6 +201,22 @@ bool MDRaytracingPipeline::supports_native_secondary(uint32_t p_flags) {
 	return (p_flags & (opaque | mixed | guides | wavefront | shade)) == (mixed | wavefront);
 }
 
+// A function handle belongs to exactly one linked pipeline. Each table
+// covers the full shader binding table, including the default material.
+static NS::SharedPtr<MTL::IntersectionFunctionTable> _make_cutout_table(MTL::ComputePipelineState *p_state, MTL::Function *p_callback, uint32_t p_count) {
+	auto desc = NS::TransferPtr(MTL::IntersectionFunctionTableDescriptor::alloc()->init());
+	desc->setFunctionCount(p_count);
+	auto result = NS::TransferPtr(p_state->newIntersectionFunctionTable(desc.get()));
+	auto handle = p_state->functionHandle(p_callback);
+	if (!result || !handle) {
+		return {};
+	}
+	for (uint32_t slot = 0; slot < p_count; ++slot) {
+		result->setFunction(handle, slot);
+	}
+	return result;
+}
+
 bool MDRaytracingPipeline::try_native_secondary(MTL::Device *p_device, const MDLibrary &p_library, uint32_t p_flags, MTL::Size p_local) {
 	if (!p_library.secondary_source || !supports_native_secondary(p_flags) || !uses_compute_lane || !hit_group_count ||
 			intersection_functions.size() != 1 || !p_local.width || !p_local.height || p_local.depth != 1) {
@@ -236,22 +253,7 @@ bool MDRaytracingPipeline::try_native_secondary(MTL::Device *p_device, const MDL
 		return fallback("link or workgroup size");
 	}
 
-	// The aggregate dispatches materials by instance ID. Its SBT has one
-	// entry for each shader slot plus the empty default slot.
-	auto desc = NS::TransferPtr(MTL::IntersectionFunctionTableDescriptor::alloc()->init());
-	desc->setFunctionCount(hit_group_count);
-	auto make_table = [&](MTL::ComputePipelineState *p_state, MTL::Function *p_callback) -> NS::SharedPtr<MTL::IntersectionFunctionTable> {
-		auto result = NS::TransferPtr(p_state->newIntersectionFunctionTable(desc.get()));
-		auto handle = p_state->functionHandle(p_callback);
-		if (!result || !handle) {
-			return {};
-		}
-		for (uint32_t slot = 0; slot < hit_group_count; ++slot) {
-			result->setFunction(handle, slot);
-		}
-		return result;
-	};
-	auto table = make_table(pipeline.get(), callback.get());
+	auto table = _make_cutout_table(pipeline.get(), callback.get(), hit_group_count);
 	if (!table) {
 		return fallback("intersection table");
 	}
@@ -273,7 +275,7 @@ bool MDRaytracingPipeline::try_native_secondary(MTL::Device *p_device, const MDL
 			descriptor->setComputeFunction(fn.get());
 			auto split = NS::TransferPtr(p_device->newComputePipelineState(descriptor.get(), MTL::PipelineOptionNone, nullptr, &error));
 			if (split && split->maxTotalThreadsPerThreadgroup() >= threads_per_threadgroup.width * threads_per_threadgroup.height) {
-				dedicated_table = make_table(split.get(), split_callback.get());
+				dedicated_table = _make_cutout_table(split.get(), split_callback.get(), hit_group_count);
 				if (dedicated_table) {
 					dedicated_secondary = split;
 					if (p_library.short_secondary_payload) {
@@ -304,23 +306,47 @@ void MDRaytracingPipeline::try_grouped_shade(MTL::Device *p_device, const MDLibr
 		return;
 	}
 	NS::Error *error = nullptr;
+	auto fallback = [&error](const char *p_stage) {
+		print_verbose(vformat("Metal RT: grouped shading unavailable (%s) %s", p_stage, error ? String::utf8(error->localizedDescription()->utf8String()) : String()));
+	};
 	auto options = NS::TransferPtr(MTL::CompileOptions::alloc()->init());
 	options->setLanguageVersion(p_library.secondary_version);
 	auto lib = NS::TransferPtr(p_device->newLibrary(p_library.grouped_shade_source.get(), options.get(), &error));
-	if (lib) {
-		auto constants = NS::TransferPtr(MTL::FunctionConstantValues::alloc()->init());
-		constants->setConstantValue(&p_flags, MTL::DataTypeUInt, NS::UInteger(0));
-		auto kernel = NS::TransferPtr(lib->newFunction(MTLSTR("main0"), constants.get(), &error));
-		if (kernel) {
-			auto compiled = NS::TransferPtr(p_device->newComputePipelineState(kernel.get(), &error));
-			if (compiled && compiled->maxTotalThreadsPerThreadgroup() >= 64) {
-				grouped_shade = compiled;
-				print_verbose("Metal RT: grouped secondary shading linked");
-				return;
-			}
-		}
+	if (!lib) {
+		return fallback("compile");
 	}
-	print_verbose(vformat("Metal RT: grouped shading unavailable %s", error ? String::utf8(error->localizedDescription()->utf8String()) : String()));
+	auto constants = NS::TransferPtr(MTL::FunctionConstantValues::alloc()->init());
+	constants->setConstantValue(&p_flags, MTL::DataTypeUInt, NS::UInteger(0));
+	auto kernel = NS::TransferPtr(lib->newFunction(MTLSTR("main0"), constants.get(), &error));
+	if (!kernel) {
+		return fallback("specialization");
+	}
+	auto descriptor = NS::TransferPtr(MTL::ComputePipelineDescriptor::alloc()->init());
+	descriptor->setComputeFunction(kernel.get());
+	NS::SharedPtr<MTL::Function> callback;
+	if (p_library.has_native_shadows) {
+		callback = NS::TransferPtr(lib->newFunction(MTLSTR("godot_accept_cutout"), constants.get(), &error));
+		if (!callback || !hit_group_count || intersection_functions.size() != 1) {
+			return fallback("shadow callback");
+		}
+		auto linked = NS::TransferPtr(MTL::LinkedFunctions::alloc()->init());
+		linked->setFunctions(NS::Array::array(callback.get()));
+		descriptor->setLinkedFunctions(linked.get());
+	}
+	auto compiled = NS::TransferPtr(p_device->newComputePipelineState(descriptor.get(), MTL::PipelineOptionNone, nullptr, &error));
+	constexpr uint32_t side = MetalRTShaderLowering::GROUPED_SHADE_SIDE;
+	if (!compiled || compiled->maxTotalThreadsPerThreadgroup() < side * side) {
+		return fallback("link or workgroup size");
+	}
+	if (callback) {
+		grouped_table = _make_cutout_table(compiled.get(), callback.get(), hit_group_count);
+		if (!grouped_table) {
+			return fallback("shadow table");
+		}
+		print_verbose("Metal RT: native shadow cutouts linked");
+	}
+	grouped_shade = compiled;
+	print_verbose("Metal RT: grouped secondary shading linked");
 }
 
 bool MDRaytracingPipeline::create_compute_lane(MTL::Device *p_device, MTL::Function *p_function, MTL::Size p_local, String *r_error) {

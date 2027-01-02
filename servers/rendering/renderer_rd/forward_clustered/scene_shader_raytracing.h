@@ -517,7 +517,22 @@ public:
 		bool dirty = false;
 		bool initial_pipeline_built = false;
 		uint32_t material_generation = 0;
+		uint64_t last_requested_frame = 0;
 	};
+
+	// One worker rebuilds the aggregate shaders. Prefer the variants used
+	// by a live view over bootstrap and previous-view variants. Keep the
+	// original order for the pipelines requested in the same frame.
+	static HashMap<uint32_t, PipelineBundle>::Iterator next_compute_rebuild(HashMap<uint32_t, PipelineBundle> &p_bundles) {
+		auto next = p_bundles.end();
+		for (auto it = p_bundles.begin(); it != p_bundles.end(); ++it) {
+			const PipelineBundle &bundle = it->value;
+			if (bundle.dirty && bundle.initial_pipeline_built && (!next || bundle.last_requested_frame > next->value.last_requested_frame)) {
+				next = it;
+			}
+		}
+		return next;
+	}
 
 	HashMap<uint32_t, PipelineBundle> pipeline_bundles;
 	RID compute_shader_version;

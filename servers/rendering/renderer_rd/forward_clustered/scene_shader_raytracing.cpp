@@ -1037,11 +1037,15 @@ const SceneShaderRaytracing::PipelineBundle &SceneShaderRaytracing::ensure_pipel
 	static PipelineBundle EMPTY_BUNDLE;
 	const ComputeMaterialVariantKey requested_key = make_compute_material_variant_key(p_rt_flags, material_generation);
 	p_rt_flags = compute_scene_lane ? requested_key.rt_flags : p_rt_flags;
+	const uint64_t frame = compute_scene_lane && RSG::rasterizer ? RSG::rasterizer->get_frame_number() : 0;
 
 	HashMap<uint32_t, PipelineBundle>::Iterator it = pipeline_bundles.find(p_rt_flags);
 	if (it != pipeline_bundles.end() && it->value.initial_pipeline_built) {
-		if (compute_scene_lane && !it->value.dirty && it->value.material_generation == requested_key.material_generation) {
-			compute_variant_cache_hit_count++;
+		if (compute_scene_lane) {
+			it->value.last_requested_frame = frame;
+			if (!it->value.dirty && it->value.material_generation == requested_key.material_generation) {
+				compute_variant_cache_hit_count++;
+			}
 		}
 		return it->value;
 	}
@@ -1055,6 +1059,7 @@ const SceneShaderRaytracing::PipelineBundle &SceneShaderRaytracing::ensure_pipel
 			return EMPTY_BUNDLE;
 		}
 		bundle.initial_pipeline_built = true;
+		bundle.last_requested_frame = frame;
 		// AGGREGATE_COMPILATION: the synchronous bootstrap stops at the generic template kernel;
 		// ready custom slots are folded in by one async aggregate compile.
 		for (uint32_t i = 1; i < hit_group_slots.size(); i++) {
@@ -1785,12 +1790,9 @@ void SceneShaderRaytracing::_kick_compute_rebuild_if_idle() {
 			return;
 		}
 	}
-	for (KeyValue<uint32_t, PipelineBundle> &kv : pipeline_bundles) {
-		if (!kv.value.dirty || !kv.value.initial_pipeline_built) {
-			continue;
-		}
-		kv.value.dirty = false;
-		ComputeBuildTask *task = _make_compute_build_task(kv.key, kv.value);
+	while (auto next = next_compute_rebuild(pipeline_bundles)) {
+		next->value.dirty = false;
+		ComputeBuildTask *task = _make_compute_build_task(next->key, next->value);
 		if (!task) {
 			continue; // Coalesced away; check the next bundle.
 		}

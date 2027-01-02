@@ -1446,14 +1446,19 @@ RDD::ShaderID RenderingDeviceDriverMetal::shader_create_from_container(const Ref
 				device->supportsFamily(MTL::GPUFamilyApple9) && device->supportsRaytracing() && device->supportsFunctionPointers() &&
 				OS::get_singleton()->get_environment("GODOT_MTL_RT_NATIVE_SECONDARY") != "0") {
 			std::string alternate(source->utf8String());
-			if (OS::get_singleton()->get_environment("GODOT_MTL_RT_GROUP_SHADE") == "1") {
+			if (OS::get_singleton()->get_environment("GODOT_MTL_RT_GROUP_SHADE") != "0") {
+				// Shadow visibility can use a single any-hit search on the
+				// complete TLAS. Keep ordinary queries on an unknown layout.
 				std::string grouped = alternate;
+				const bool shadows = OS::get_singleton()->get_environment("GODOT_MTL_RT_NATIVE_SHADOWS") != "0" &&
+						MetalRTShaderLowering::make_native_shadows(grouped);
 				if (MetalRTShaderLowering::make_grouped_shade(grouped)) {
+					library->has_native_shadows = shadows;
 					library->grouped_shade_source = NS::TransferPtr(NS::String::alloc()->init(grouped.c_str(), NS::UTF8StringEncoding));
 				}
 			}
 			const bool compact = OS::get_singleton()->get_environment("GODOT_MTL_RT_COMPACT_SECONDARY") == "1";
-			const bool short_payload = OS::get_singleton()->get_environment("GODOT_MTL_RT_SHORT_PAYLOAD") == "1";
+			const bool short_payload = OS::get_singleton()->get_environment("GODOT_MTL_RT_SHORT_PAYLOAD") != "0";
 			const bool dedicated = short_payload || compact || OS::get_singleton()->get_environment("GODOT_MTL_RT_DEDICATED_SECONDARY") == "1";
 			if (MetalRTShaderLowering::make_native_secondary(alternate, dedicated, compact, short_payload)) {
 				library->short_secondary_payload = short_payload;

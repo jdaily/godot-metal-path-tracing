@@ -1,9 +1,11 @@
 # Debug Metal, fixed sample and GODOT_MTL_RT_VIEW_TEXTURES=1. Compare each
 # viewport with its own complete bindless table, including cache hits.
 # Append -- --large-textures to cross the residency request threshold on first use.
+# Append -- --coincident to test reflected hits at equal depth with both instance orders.
 extends SceneTree
 
 var failed := false
+var coincident := "--coincident" in OS.get_cmdline_user_args()
 var large_textures := "--large-textures" in OS.get_cmdline_user_args()
 var grouped := OS.get_environment("GODOT_MTL_RT_GROUP_SHADE") == "1"
 var secondary := grouped or OS.get_environment("GODOT_MTL_RT_COMPACT_SECONDARY") == "1" or OS.get_environment("GODOT_MTL_RT_SHORT_PAYLOAD") == "1"
@@ -66,6 +68,24 @@ func setup(view: Viewport, color: Color) -> StandardMaterial3D:
 		alpha.albedo_texture = ImageTexture.create_from_image(mask)
 		cutout.material_override = alpha
 		view.add_child(cutout)
+		if coincident:
+			# Behind the camera, reflected rays see two plates at the
+			# same distance. Swap their order between the viewports.
+			for n in 2:
+				var plate := MeshInstance3D.new()
+				var plane := QuadMesh.new()
+				plane.size = Vector2(2.5, 4.0)
+				plate.mesh = plane
+				plate.position = Vector3(1.9, 0.0, 0.5)
+				plate.rotation.y = PI
+				var surface := StandardMaterial3D.new()
+				surface.emission_enabled = true
+				surface.emission = Color(0.8, 0.1, 0.15) if n == 0 else Color(0.1, 0.5, 0.8)
+				if (n == 0) == (view == root):
+					surface.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
+					surface.albedo_texture = alpha.albedo_texture
+				plate.material_override = surface
+				view.add_child(plate)
 	return material
 
 
@@ -81,7 +101,10 @@ func capture(views: Array, reference: bool) -> Array:
 	var frames := []
 	for view: Viewport in views:
 		var count := view.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_TLAS_INSTANCES)
-		check(count == (2 if secondary else 1), "missing RT instance")
+		var expected := 2 if secondary else 1
+		if coincident:
+			expected += 2
+		check(count == expected, "missing RT instance")
 		var image := view.get_texture().get_image()
 		image.convert(Image.FORMAT_RGB8)
 		frames.append(image.get_data())
@@ -91,6 +114,10 @@ func capture(views: Array, reference: bool) -> Array:
 func run() -> void:
 	if not OS.has_feature("debug") or OS.get_environment("GODOT_MTL_RT_VIEW_TEXTURES") != "1" or OS.get_environment("GODOT_MRT_FIXED_SAMPLE") != "1":
 		push_error("Use the editor with a fixed sample and viewport texture filtering")
+		quit(1)
+		return
+	if coincident and not secondary:
+		push_error("Use --coincident with an explicit secondary shader comparison")
 		quit(1)
 		return
 	if secondary and OS.get_environment("GODOT_MTL_RT_COMPARE_SECONDARY") != "1":

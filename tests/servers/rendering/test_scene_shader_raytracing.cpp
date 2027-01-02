@@ -295,6 +295,30 @@ TEST_CASE("[MetalRT] AGGREGATE_COMPILATION compute aggregate debounce waits for 
 	CHECK(debounce.is_ready(3));
 }
 
+TEST_CASE("[MetalRT] AGGREGATE_COMPILATION active views get their material variants first") {
+	HashMap<uint32_t, SceneShader::PipelineBundle> bundles;
+	CHECK_FALSE(bool(SceneShader::next_compute_rebuild(bundles)));
+	for (uint32_t i = 0; i < 6; i++) {
+		SceneShader::PipelineBundle &bundle = bundles[i];
+		bundle.initial_pipeline_built = i != 4;
+		bundle.dirty = i != 5;
+		bundle.last_requested_frame = i == 3 ? 2 : i;
+	}
+	// Two variants of the current view retain their original order.
+	// Older variants still run once the active ones have been serviced.
+	for (uint32_t expected : { 2u, 3u, 1u, 0u }) {
+		auto next = SceneShader::next_compute_rebuild(bundles);
+		REQUIRE(bool(next));
+		CHECK(next->key == expected);
+		next->value.dirty = false;
+	}
+	CHECK_FALSE(bool(SceneShader::next_compute_rebuild(bundles)));
+	bundles[4].initial_pipeline_built = true;
+	auto next = SceneShader::next_compute_rebuild(bundles);
+	REQUIRE(bool(next));
+	CHECK(next->key == 4);
+}
+
 TEST_CASE("[MetalRT] AGGREGATE_COMPILATION aggregate cache insertion never overwrites an owner") {
 	HashMap<uint64_t, RID> cache;
 	const RID first = RID::from_uint64(11);

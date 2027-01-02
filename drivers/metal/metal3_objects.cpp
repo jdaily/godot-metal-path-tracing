@@ -51,6 +51,7 @@
 #include "metal3_objects.h"
 
 #include "core/os/os.h"
+#include "drivers/metal/metal_rt_shader_lowering.h"
 #include "drivers/metal/metal_utils.h"
 #include "drivers/metal/pixel_formats.h"
 #include "drivers/metal/rendering_device_driver_metal3.h"
@@ -2219,22 +2220,31 @@ void MDCommandBuffer::trace_rays(uint32_t p_width, uint32_t p_height, uint32_t p
 		dedicated = dedicated && reference != "1" && reference != "2";
 	}
 #endif
-	// Only the verified WavefrontDispatch layout has this companion. The
-	// first member is the bounce and the third is this strip's row count.
-	if ((dedicated || grouped) && push_constant_data_len == 4 * sizeof(uint32_t)) {
+	// Only override the original pipeline for the verified strip layout.
+	// Primary shading can use native shadows but keeps its original order.
+	MTL::Size local = pipeline->get_threads_per_threadgroup();
+	if ((dedicated || grouped) && p_depth == 1 && push_constant_data_len == 4 * sizeof(uint32_t)) {
 		uint32_t dispatch[4];
 		memcpy(dispatch, push_constant_data, sizeof(dispatch));
-		if (dispatch[0] != 0 && dispatch[2] == p_height) {
+		const bool secondary = dispatch[0] != 0;
+		if (dispatch[2] == p_height && (secondary || (grouped && pipeline->grouped_table))) {
 			if (grouped) {
 				override_state = pipeline->grouped_shade.get();
+				table = pipeline->grouped_table.get();
+				if (secondary) {
+					constexpr uint32_t side = MetalRTShaderLowering::GROUPED_SHADE_SIDE;
+					local = MTL::Size(side, side, 1);
+				}
 			} else {
 				override_state = pipeline->dedicated_secondary.get();
 				table = pipeline->dedicated_table.get();
 			}
 #ifdef DEBUG_ENABLED
-			if (profile_pending && grouped) {
+			if (profile_pending && !secondary) {
+				fprintf(stderr, "METAL_RT_PRIMARY_SHADOW rows=%u\n", p_height);
+			} else if (profile_pending && grouped) {
 				fprintf(stderr, "METAL_RT_GROUPED bounce=%u rows=%u\n", dispatch[0], p_height);
-			} else if (profile_pending && pipeline->secondary_reference) {
+			} else if (profile_pending) {
 				fprintf(stderr, "METAL_RT_SECONDARY bounce=%u rows=%u\n", dispatch[0], p_height);
 			}
 #endif
@@ -2247,7 +2257,6 @@ void MDCommandBuffer::trace_rays(uint32_t p_width, uint32_t p_height, uint32_t p
 		compute.encoder->setIntersectionFunctionTable(table, MDRaytracingPipeline::TRACE_INTERSECTION_TABLE_BUFFER_INDEX);
 	}
 
-	const MTL::Size local = pipeline->get_threads_per_threadgroup();
 	MTL::Size groups = MTL::Size(
 			(p_width + local.width - 1) / local.width,
 			(p_height + local.height - 1) / local.height,

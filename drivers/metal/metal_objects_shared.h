@@ -946,6 +946,7 @@ public:
 	bool has_dedicated_secondary = false;
 	bool short_secondary_payload = false;
 	NS::SharedPtr<NS::String> grouped_shade_source;
+	bool has_native_shadows = false;
 	MTL::LanguageVersion secondary_version = {};
 
 	virtual ~MDLibrary();
@@ -1347,6 +1348,7 @@ public:
 	NS::SharedPtr<MTL::ComputePipelineState> secondary_reference;
 #endif
 	NS::SharedPtr<MTL::ComputePipelineState> grouped_shade;
+	NS::SharedPtr<MTL::IntersectionFunctionTable> grouped_table;
 	void try_grouped_shade(MTL::Device *p_device, const MDLibrary &p_library, uint32_t p_flags);
 	NS::SharedPtr<MTL::ComputePipelineState> dedicated_secondary;
 	NS::SharedPtr<MTL::IntersectionFunctionTable> dedicated_table;

@@ -2988,6 +2988,22 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 				_collect_compaction_candidate(surf_data);
 			}
 
+#ifdef TOOLS_ENABLED
+			// The BLAS work is already queued even if the material's hit group
+			// is still compiling and we omit this instance from the TLAS.
+			uint32_t prim_count = 0;
+			if (collect_render_info) {
+				const uint32_t vertices = mesh_storage->mesh_surface_get_vertices_drawn_count(mesh_surface);
+				prim_count = _rt_indices_to_primitives(surf->primitive, vertices);
+				const uint32_t build_delta = dirty_blas_list.size() - pre_build_size;
+				const uint32_t refit_delta = dirty_blas_update_list.size() - pre_refit_size;
+				rt_blas_builds += build_delta;
+				rt_blas_refits += refit_delta;
+				rt_triangles_built += prim_count * build_delta;
+				rt_triangles_refit += prim_count * refit_delta;
+			}
+#endif
+
 			// Resolve material before TLAS so we can skip surfaces whose HG is not live yet (override > surface > mesh).
 			RID material_rid;
 			if (surf->owner->data->material_override.is_valid()) {
@@ -3043,15 +3059,7 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 #ifdef TOOLS_ENABLED
 			if (collect_render_info) {
 				tlas_instance_count++;
-				uint32_t vertices = mesh_storage->mesh_surface_get_vertices_drawn_count(mesh_surface);
-				uint32_t prim_count = _rt_indices_to_primitives(surf->primitive, vertices);
 				tlas_primitive_count += prim_count;
-				uint32_t build_delta = dirty_blas_list.size() - pre_build_size;
-				uint32_t refit_delta = dirty_blas_update_list.size() - pre_refit_size;
-				rt_blas_builds += build_delta;
-				rt_blas_refits += refit_delta;
-				rt_triangles_built += prim_count * build_delta;
-				rt_triangles_refit += prim_count * refit_delta;
 			}
 #endif
 

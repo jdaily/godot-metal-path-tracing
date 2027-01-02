@@ -690,15 +690,46 @@ kernel void main0(constant spvDescriptorSetBuffer0& spvDescriptorSet0 [[buffer(0
 	dedicated.insert(dedicated.find("    if (("), "    uint path_index = (gl_GlobalInvocationID.y * image_size.x) + pixel.x;\n");
 	std::string grouped = "struct MaterialData { uint dispatch_index; uint material_id; };\n"
 						  "device MaterialBuffer* m_1 [[id(5)]]; device WavefrontPaths* m_2 [[id(27)]];\n" + dedicated;
+	std::string shadows = grouped;
 	REQUIRE(MetalRTShaderLowering::make_grouped_shade(grouped));
 	CHECK(grouped.find("spvDescriptorSet0.m_2->paths") != std::string::npos);
 	CHECK(grouped.find("spvDescriptorSet0.m_1->materials") != std::string::npos);
-	CHECK(grouped.find("i < lane") < grouped.find("pixels[rank]"));
+	CHECK(grouped.find("key |= lane") < grouped.find("pixels[rank]"));
+	CHECK(grouped.find("if (dispatch_data.bounce != 0u)") < grouped.find("keys[lane] = key"));
+	CHECK(grouped.find("rank += uint(keys[i] < key)") < grouped.find("pixels[rank]"));
+	CHECK(grouped.find("threadgroup uint keys[256]") != std::string::npos);
 	CHECK(grouped.find("pixels[rank]") < grouped.find("pixels[lane]"));
 	CHECK(grouped.find("pixels[lane]") < grouped.find("return;"));
 	std::string unknown_layout = dedicated;
 	CHECK_FALSE(MetalRTShaderLowering::make_grouped_shade(unknown_layout));
 	CHECK(unknown_layout == dedicated);
+	CHECK_FALSE(MetalRTShaderLowering::make_native_shadows(shadows));
+	// Only an unambiguous helper chain can forward the shadow table and pixel.
+	shadows.insert(shadows.find("kernel void main0("), R"MSL(
+static inline __attribute__((always_inline))
+bool trace_shadow_blocked(thread const float3& origin)
+{
+        if (godot_trace_shadow_blocked_intersector(origin, direction, max_distance, 0x01u, tlas))
+        {
+            return true;
+        }
+        return trace_shadow_blocked_query(origin, direction, max_distance, 0x02u, data);
+}
+bool lights_trace_shadow_ray(thread const float3& origin) { return trace_shadow_blocked(origin); }
+float3 lights_evaluate_direct_lighting(thread const float3& pos) { return lights_trace_shadow_ray(pos); }
+)MSL");
+	shadows.insert(shadows.find("    store_intersection("), "    lights_evaluate_direct_lighting(pos);\n");
+	std::string ambiguous = shadows + "lights_trace_shadow_ray(pos);";
+	const std::string unmodified = ambiguous;
+	CHECK_FALSE(MetalRTShaderLowering::make_native_shadows(ambiguous));
+	CHECK(ambiguous == unmodified);
+	REQUIRE(MetalRTShaderLowering::make_native_shadows(shadows));
+	REQUIRE(MetalRTShaderLowering::make_grouped_shade(shadows));
+	CHECK(shadows.find("trace.accept_any_intersection(true)") != std::string::npos);
+	CHECK(shadows.find("trace.intersect(shadow, tlas, 0x03u, godot_table, data)") != std::string::npos);
+	CHECK(shadows.find("return trace_shadow_blocked_query(") == std::string::npos);
+	CHECK(shadows.find("lights_evaluate_direct_lighting(godot_table, spvDescriptorSet0, spvDescriptorSet1, gl_GlobalInvocationID, pos)") != std::string::npos);
+	CHECK(shadows.find("store_intersection(p0, p1, p2,") != std::string::npos);
 	std::string shorter = dedicated;
 	REQUIRE(MetalRTShaderLowering::make_native_secondary(shorter, true, false, true));
 	CHECK(shorter.find("godot_accept_short(") != std::string::npos);

@@ -422,3 +422,73 @@ The M2 Pro comparison at one sample with the 1024 compiler limit and
 under each synchronization mode. All ten comparisons were pixel-exact
 in both runs. The CPU suite passed 45 cases and 512 assertions. These
 fixture results do not measure presentation or moving-scene convergence.
+
+### Hardware traversal for mixed wavefront scenes
+
+On macOS, the alternate kernels require support for Apple GPU family 9,
+ray tracing, function pointers and the opaque triangle intersector. Only
+the mixed triangle wavefront layout uses these variants. Procedural
+scenes, other GPU families and unrecognized layouts retain the existing
+path. Keep the standard compute pipeline available on a failed link.
+
+The dedicated secondary kernel fetches the original full-precision ray
+from the path buffer when a cutout needs it. The opaque hit bounds the
+second search. The original query still resolves ties. Secondary shading
+orders 16 × 16 tiles by material and preserves the original pixel, path
+and sample. A shadow ray can stop at the first accepted blocker, so both
+shading passes can use a single search of the complete tree. Opaque
+instances use hardware acceptance and other triangles run the scene's
+own alpha test. Primary shading keeps its original 8 × 8 dispatch.
+
+When multiple compute material variants need rebuilding, the worker
+selects the one requested most recently by the renderer. Requests from
+the same frame retain their previous order. The debounce, one-worker
+limit and frame-boundary installation still apply. Check the generation
+and flags on the material compile messages alongside the first captured
+view. A variant can finish several frames after the view changes.
+
+Set `GODOT_MTL_RT_SHORT_PAYLOAD=0` to carry the full secondary ray,
+`GODOT_MTL_RT_NATIVE_SHADOWS=0` to restore the split visibility search,
+or `GODOT_MTL_RT_GROUP_SHADE=0` to restore ordinary shading including
+the original shadow test. Set `GODOT_MTL_RT_NATIVE_SECONDARY=0` for the
+query control. The verbose link messages alone cannot prove dispatch.
+In a debug build, check `METAL_RT_SECONDARY`, `METAL_RT_PRIMARY_SHADOW`
+and `METAL_RT_GROUPED` with `GODOT_MTL_RT_COUNTERS=1`.
+
+Run this padded, two-viewport comparison from the engine root using a
+signed debug editor. It needs the Metal fixture project to be imported.
+It alternates the new path with the combined native control, changes
+texture bindings and requires matching RGB data on both viewports.
+
+```sh
+MTL_DEBUG_LAYER=1 GODOT_MTL_RT_VIEW_TEXTURES=1 GODOT_MTL_RT_COMPARE_SECONDARY=1 \
+GODOT_MTL_RT_COUNTERS=1 GODOT_MRT_FIXED_SAMPLE=1 GODOT_RT_BLAS_COMPACTION=0 \
+GODOT_MTL_RT_SHORT_PAYLOAD=1 GODOT_MTL_RT_GROUP_SHADE=1 GODOT_MTL_SYNC_MODE=none \
+"$BINARY" --fixed-fps 30 --verbose --path tests/metal_rt/editor \
+    --rendering-driver metal --rendering-method forward_plus --resolution 259x251 \
+    --quit-after 180 -s res://scripts/check_view_textures.gd -- --coincident
+```
+
+The optional `--coincident` case puts an opaque plate and a masked plate
+at the same distance behind the camera. Their emission differs. This
+catches changes to reflected hits even when closest-hit distances match.
+Repeat without the switch for the original two-instance fixture.
+
+### Counting builds during material compilation
+
+The Metal editor counts a bottom-level acceleration structure (BLAS)
+build or refit when the renderer queues it. A surface whose hit group
+is still compiling can join the top-level structure several frames
+later. Visible instance counts reflect that delay. A later cache hit
+must not count the build again.
+
+Run the instance check on the same imported fixture project. The editor
+adds a fresh box with a custom material. Expect one build, twelve
+triangles and two visible entries once the shader is ready. The release
+template checks instance counts only.
+
+```sh
+"$BINARY" --path tests/metal_rt/editor --rendering-driver metal \
+    --rendering-method forward_plus --resolution 256x192 --disable-vsync \
+    -s res://scripts/check_tlas_instances.gd
+```
