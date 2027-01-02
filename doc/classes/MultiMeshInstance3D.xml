@@ -12,6 +12,24 @@
 		<link title="Optimization using MultiMeshes">$DOCS_URL/tutorials/performance/using_multimesh.html</link>
 		<link title="Animating thousands of fish with MultiMeshInstance">$DOCS_URL/tutorials/performance/vertex_animation/animating_thousands_of_fish.html</link>
 	</tutorials>
+	<methods>
+		<method name="get_surface_override_material" qualifiers="const">
+			<return type="Material" />
+			<param index="0" name="surface" type="int" />
+			<description>
+				Returns the runtime material assigned to this node for the given surface index, or [code]null[/code] if none was assigned. This does not return the material from the mesh.
+			</description>
+		</method>
+		<method name="set_surface_override_material">
+			<return type="void" />
+			<param index="0" name="surface" type="int" />
+			<param index="1" name="material" type="Material" />
+			<description>
+				Overrides one surface for all copies drawn by this node. Other nodes can still share the same [MultiMesh] and [Mesh]. Pass [code]null[/code] to restore the mesh's material. [member GeometryInstance3D.material_override] takes priority over these overrides.
+				These runtime overrides are indexed by surface. Swapping [member MultiMesh.mesh] retains the overrides at those indices. Assigning a different [member multimesh] clears them. They are not saved in the scene.
+			</description>
+		</method>
+	</methods>
 	<members>
 		<member name="multimesh" type="MultiMesh" setter="set_multimesh" getter="get_multimesh">
 			The [MultiMesh] resource that will be used and shared among all instances of the [MultiMeshInstance3D].

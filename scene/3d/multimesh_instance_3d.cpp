@@ -32,6 +32,8 @@
 
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
+#include "scene/resources/material.h"
+#include "servers/rendering/rendering_server.h"
 
 #ifndef NAVIGATION_3D_DISABLED
 #include "scene/resources/3d/navigation_mesh_source_geometry_data_3d.h"
@@ -57,6 +59,8 @@ void MultiMeshInstance3D::_physics_interpolated_changed() {
 void MultiMeshInstance3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_multimesh", "multimesh"), &MultiMeshInstance3D::set_multimesh);
 	ClassDB::bind_method(D_METHOD("get_multimesh"), &MultiMeshInstance3D::get_multimesh);
+	ClassDB::bind_method(D_METHOD("set_surface_override_material", "surface", "material"), &MultiMeshInstance3D::set_surface_override_material);
+	ClassDB::bind_method(D_METHOD("get_surface_override_material", "surface"), &MultiMeshInstance3D::get_surface_override_material);
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "multimesh", PROPERTY_HINT_RESOURCE_TYPE, MultiMesh::get_class_static(), PROPERTY_USAGE_DEFAULT | PROPERTY_USAGE_EDITOR_INSTANTIATE_OBJECT), "set_multimesh", "get_multimesh");
 }
 
@@ -67,6 +71,11 @@ void MultiMeshInstance3D::_notification(int p_what) {
 }
 
 void MultiMeshInstance3D::set_multimesh(const Ref<MultiMesh> &p_multimesh) {
+	if (multimesh == p_multimesh) {
+		return;
+	}
+	// Setting a new base clears the rendering instance's overrides.
+	surface_override_materials.clear();
 	multimesh = p_multimesh;
 	if (multimesh.is_valid()) {
 		set_base(multimesh->get_rid());
@@ -78,6 +87,34 @@ void MultiMeshInstance3D::set_multimesh(const Ref<MultiMesh> &p_multimesh) {
 
 Ref<MultiMesh> MultiMeshInstance3D::get_multimesh() const {
 	return multimesh;
+}
+
+void MultiMeshInstance3D::set_surface_override_material(int p_surface, const Ref<Material> &p_material) {
+	ERR_FAIL_INDEX(p_surface, RSE::MAX_MESH_SURFACES);
+	ERR_FAIL_COND(multimesh.is_null());
+	if (p_material.is_valid()) {
+		ERR_FAIL_COND(multimesh->get_mesh().is_null());
+		ERR_FAIL_INDEX(p_surface, multimesh->get_mesh()->get_surface_count());
+	}
+	if (get_surface_override_material(p_surface) == p_material) {
+		return;
+	}
+
+	// Keep only explicitly assigned slots. A MultiMesh may be shared by
+	// thousands of nodes, even if just one of them needs a different finish.
+	if (p_surface >= surface_override_materials.size()) {
+		surface_override_materials.resize(p_surface + 1);
+	}
+	surface_override_materials.write[p_surface] = p_material;
+	while (!surface_override_materials.is_empty() && surface_override_materials[surface_override_materials.size() - 1].is_null()) {
+		surface_override_materials.resize(surface_override_materials.size() - 1);
+	}
+	RS::get_singleton()->instance_set_surface_override_material(get_instance(), p_surface, p_material.is_valid() ? p_material->get_rid() : RID());
+}
+
+Ref<Material> MultiMeshInstance3D::get_surface_override_material(int p_surface) const {
+	ERR_FAIL_INDEX_V(p_surface, RSE::MAX_MESH_SURFACES, Ref<Material>());
+	return p_surface < surface_override_materials.size() ? surface_override_materials[p_surface] : Ref<Material>();
 }
 
 Array MultiMeshInstance3D::get_meshes() const {

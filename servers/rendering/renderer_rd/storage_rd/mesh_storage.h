@@ -239,6 +239,7 @@ private:
 		AABB custom_aabb;
 		bool aabb_dirty = false;
 		bool buffer_set = false;
+		bool buffer_pending = false;
 		bool indirect = false;
 		bool motion_vectors_enabled = false;
 		uint32_t motion_vectors_current_offset = 0;
@@ -271,6 +272,7 @@ private:
 
 	MultiMesh *multimesh_dirty_list = nullptr;
 
+	void _multimesh_create_buffer(MultiMesh *multimesh) const;
 	void _multimesh_make_local(MultiMesh *multimesh) const;
 	_FORCE_INLINE_ void _multimesh_enable_motion_vectors(MultiMesh *multimesh);
 	_FORCE_INLINE_ void _multimesh_update_motion_vectors_data_cache(MultiMesh *multimesh);
@@ -849,6 +851,9 @@ public:
 
 	_FORCE_INLINE_ RID multimesh_get_gpu_buffer(RID p_multimesh) const {
 		MultiMesh *mm = multimesh_owner.get_or_null(p_multimesh);
+		if (mm && mm->buffer_pending) {
+			_multimesh_create_buffer(mm);
+		}
 		return mm ? mm->buffer : RID();
 	}
 
@@ -858,6 +863,9 @@ public:
 			return RID();
 		}
 		if (!multimesh->uniform_set_3d.is_valid()) {
+			if (multimesh->buffer_pending) {
+				_multimesh_create_buffer(multimesh);
+			}
 			if (!multimesh->buffer.is_valid()) {
 				return RID();
 			}
@@ -879,6 +887,9 @@ public:
 			return RID();
 		}
 		if (!multimesh->uniform_set_2d.is_valid()) {
+			if (multimesh->buffer_pending) {
+				_multimesh_create_buffer(multimesh);
+			}
 			if (!multimesh->buffer.is_valid()) {
 				return RID();
 			}

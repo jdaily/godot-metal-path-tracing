@@ -22,6 +22,16 @@ window/size/window_width_override=640
 window/size/window_height_override=640
 window/stretch/mode="canvas_items"
 
+[importer_defaults]
+
+; The two SVG fixtures are 3D material maps. Use their final settings on
+; first import so opening the capture scene does not reimport them mid-draw.
+texture={
+"compress/mode": 2,
+"detect_3d/compress_to": 0,
+"mipmaps/generate": true
+}
+
 [rendering]
 
 renderer/rendering_method.mobile="forward_plus"

@@ -3121,14 +3121,18 @@ void RenderForwardMobile::_geometry_instance_update(RenderGeometryInstance *p_ge
 
 	//add geometry for drawing
 	switch (ginstance->data->base_type) {
-		case RSE::INSTANCE_MESH: {
-			const RID *materials = nullptr;
-			uint32_t surface_count;
-			RID mesh = ginstance->data->base;
+		case RSE::INSTANCE_MESH:
+		case RSE::INSTANCE_MULTIMESH: {
+			const bool is_multimesh = ginstance->data->base_type == RSE::INSTANCE_MULTIMESH;
+			RID mesh = is_multimesh ? mesh_storage->multimesh_get_mesh(ginstance->data->base) : ginstance->data->base;
+			if (mesh.is_null()) {
+				ginstance->instance_count = 0;
+				break;
+			}
 
-			materials = mesh_storage->mesh_get_surface_count_and_materials(mesh, surface_count);
+			uint32_t surface_count;
+			const RID *materials = mesh_storage->mesh_get_surface_count_and_materials(mesh, surface_count);
 			if (materials) {
-				//if no materials, no surfaces.
 				const RID *inst_materials = ginstance->data->surface_materials.ptr();
 				uint32_t surf_mat_count = ginstance->data->surface_materials.size();
 
@@ -3138,26 +3142,7 @@ void RenderForwardMobile::_geometry_instance_update(RenderGeometryInstance *p_ge
 				}
 			}
 
-			ginstance->instance_count = 1;
-
-		} break;
-
-		case RSE::INSTANCE_MULTIMESH: {
-			RID mesh = mesh_storage->multimesh_get_mesh(ginstance->data->base);
-			if (mesh.is_valid()) {
-				const RID *materials = nullptr;
-				uint32_t surface_count;
-
-				materials = mesh_storage->mesh_get_surface_count_and_materials(mesh, surface_count);
-				if (materials) {
-					for (uint32_t j = 0; j < surface_count; j++) {
-						_geometry_instance_add_surface(ginstance, j, materials[j], mesh);
-					}
-				}
-
-				ginstance->instance_count = mesh_storage->multimesh_get_instances_to_draw(ginstance->data->base);
-			}
-
+			ginstance->instance_count = is_multimesh ? mesh_storage->multimesh_get_instances_to_draw(ginstance->data->base) : 1;
 		} break;
 #if 0
 		case RSE::INSTANCE_IMMEDIATE: {

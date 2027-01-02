@@ -1,8 +1,10 @@
 # Debug Metal, fixed sample and GODOT_MTL_RT_VIEW_TEXTURES=1. Compare each
 # viewport with its own complete bindless table, including cache hits.
+# Append -- --large-textures to cross the residency request threshold on first use.
 extends SceneTree
 
 var failed := false
+var large_textures := "--large-textures" in OS.get_cmdline_user_args()
 var grouped := OS.get_environment("GODOT_MTL_RT_GROUP_SHADE") == "1"
 var secondary := grouped or OS.get_environment("GODOT_MTL_RT_COMPACT_SECONDARY") == "1" or OS.get_environment("GODOT_MTL_RT_SHORT_PAYLOAD") == "1"
 
@@ -18,7 +20,8 @@ func check(ok: bool, message: String) -> void:
 
 
 func make_texture(color: Color) -> ImageTexture:
-	var image := Image.create_empty(512, 512, true, Image.FORMAT_RGBA8)
+	var size := Vector2i(8192, 12288) if large_textures else Vector2i(512, 512)
+	var image := Image.create_empty(size.x, size.y, true, Image.FORMAT_RGBA8)
 	image.fill(color)
 	image.generate_mipmaps()
 	return ImageTexture.create_from_image(image)

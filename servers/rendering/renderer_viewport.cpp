@@ -1274,6 +1274,21 @@ RSE::ViewportUpdateMode RendererViewport::viewport_get_update_mode(RID p_viewpor
 	return viewport->update_mode;
 }
 
+void RendererViewport::viewport_release_render_buffers(RID p_viewport) {
+	Viewport *viewport = viewport_owner.get_or_null(p_viewport);
+	ERR_FAIL_NULL(viewport);
+
+	// UPDATE_ONCE switches to DISABLED after the draw. A newer update may
+	// already have been queued by the time this request reaches the renderer.
+	if (viewport->update_mode != RSE::VIEWPORT_UPDATE_DISABLED || viewport->use_xr || viewport->viewport_to_screen != DisplayServerEnums::INVALID_WINDOW_ID) {
+		return;
+	}
+
+	// Keep the resolved render target and its texture. _draw_viewport()
+	// creates fresh 3D buffers if this viewport needs another capture.
+	viewport->render_buffers.unref();
+}
+
 RID RendererViewport::viewport_get_render_target(RID p_viewport) const {
 	const Viewport *viewport = viewport_owner.get_or_null(p_viewport);
 	ERR_FAIL_NULL_V(viewport, RID());

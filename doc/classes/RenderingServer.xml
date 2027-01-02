@@ -2086,7 +2086,7 @@
 			<param index="1" name="surface" type="int" />
 			<param index="2" name="material" type="RID" />
 			<description>
-				Sets the override material of a specific surface. Equivalent to [method MeshInstance3D.set_surface_override_material].
+				Sets the override material of a specific surface. Equivalent to [method MeshInstance3D.set_surface_override_material] or [method MultiMeshInstance3D.set_surface_override_material].
 			</description>
 		</method>
 		<method name="instance_set_transform">
@@ -4259,6 +4259,14 @@
 			<description>
 				Returns the viewport's update mode.
 				[b]Warning:[/b] Calling this from any thread other than the rendering thread will be detrimental to performance.
+			</description>
+		</method>
+		<method name="viewport_release_render_buffers">
+			<return type="void" />
+			<param index="0" name="viewport" type="RID" />
+			<description>
+				Releases intermediate 3D rendering buffers and their temporal history while preserving the viewport's final texture. The next 3D draw allocates fresh buffers. This can reduce memory usage for infrequent captures that do not need history.
+				For a one-shot capture, wait for [signal frame_post_draw] after requesting [constant VIEWPORT_UPDATE_ONCE] before calling this method. It has no effect unless updates are disabled and the viewport is offscreen and does not use XR.
 			</description>
 		</method>
 		<method name="viewport_remove_canvas">

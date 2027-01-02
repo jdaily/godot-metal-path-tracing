@@ -31,6 +31,7 @@
 #include "mesh_storage.h"
 
 #include "core/config/project_settings.h"
+#include "core/os/os.h"
 #include "servers/rendering/renderer_viewport.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_server_types.h"
@@ -1663,18 +1664,36 @@ void MeshStorage::_multimesh_allocate_data(RID p_multimesh, int p_instances, RSE
 	multimesh->motion_vectors_last_change = -1;
 	multimesh->motion_vectors_enabled = false;
 
-	if (multimesh->instances) {
-		uint32_t buffer_size = multimesh->instances * multimesh->stride_cache * sizeof(float);
-		BitField<RD::BufferCreationBits> mm_flags = 0;
-		if (RD::get_singleton()->has_feature(RD::SUPPORTS_RAYTRACING_PIPELINE) || RD::get_singleton()->has_feature(RD::SUPPORTS_RAY_QUERY)) {
-			mm_flags.set_flag(RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
-		}
-		LocalVector<uint8_t> zeros;
-		zeros.resize_initialized(buffer_size);
-		multimesh->buffer = RD::get_singleton()->storage_buffer_create(buffer_size, zeros.span(), 0, mm_flags);
+	// Individual setters already keep a CPU mirror. A culled batch may never
+	// be used by the GPU. Direct and indirect GPU users still get real buffers.
+	static const bool defer_buffers = OS::get_singleton()->get_environment("GODOT_MTL_RT_DEFER_MULTIMESH") == "1" && RD::get_singleton()->get_device_api_name() == "Metal";
+	multimesh->buffer_pending = p_instances > 0;
+	if (multimesh->buffer_pending && (!defer_buffers || p_use_indirect || p_transform_format != RSE::MULTIMESH_TRANSFORM_3D)) {
+		_multimesh_create_buffer(multimesh);
 	}
 
 	multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MULTIMESH);
+}
+
+void MeshStorage::_multimesh_create_buffer(MultiMesh *multimesh) const {
+	DEV_ASSERT(multimesh->buffer_pending && multimesh->buffer.is_null());
+	uint32_t buffer_size = multimesh->instances * multimesh->stride_cache * sizeof(float);
+	if (multimesh->motion_vectors_enabled) {
+		buffer_size *= 2;
+	}
+	BitField<RD::BufferCreationBits> mm_flags = 0;
+	if (RD::get_singleton()->has_feature(RD::SUPPORTS_RAYTRACING_PIPELINE) || RD::get_singleton()->has_feature(RD::SUPPORTS_RAY_QUERY)) {
+		mm_flags.set_flag(RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
+	}
+	LocalVector<uint8_t> zeros;
+	Span<uint8_t> data = multimesh->data_cache.span().reinterpret<uint8_t>();
+	if (data.is_empty()) {
+		zeros.resize_initialized(buffer_size);
+		data = zeros.span();
+	}
+	DEV_ASSERT(data.size() == buffer_size);
+	multimesh->buffer = RD::get_singleton()->storage_buffer_create(buffer_size, data, 0, mm_flags);
+	multimesh->buffer_pending = false;
 }
 
 void MeshStorage::_multimesh_enable_motion_vectors(MultiMesh *multimesh) {
@@ -1690,6 +1709,12 @@ void MeshStorage::_multimesh_enable_motion_vectors(MultiMesh *multimesh) {
 
 	if (!multimesh->data_cache.is_empty()) {
 		multimesh->data_cache.append_array(multimesh->data_cache);
+	}
+
+	if (multimesh->buffer_pending) {
+		// Keep both slots current until the first draw or explicit GPU access.
+		multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MULTIMESH);
+		return;
 	}
 
 	uint32_t buffer_size = multimesh->instances * multimesh->stride_cache * sizeof(float);
@@ -2196,6 +2221,10 @@ void MeshStorage::_multimesh_set_buffer(RID p_multimesh, const Vector<float> &p_
 	ERR_FAIL_NULL(multimesh);
 	ERR_FAIL_COND(p_buffer.size() != (multimesh->instances * (int)multimesh->stride_cache));
 
+	if (multimesh->buffer_pending) {
+		_multimesh_create_buffer(multimesh);
+	}
+
 	bool used_motion_vectors = multimesh->motion_vectors_enabled;
 	bool uses_motion_vectors = (RSG::viewport->get_num_viewports_with_motion_vectors() > 0) || (RendererCompositorStorage::get_singleton()->get_num_compositor_effects_with_motion_vectors() > 0);
 	if (uses_motion_vectors) {
@@ -2268,13 +2297,16 @@ RID MeshStorage::_multimesh_get_command_buffer_rd_rid(RID p_multimesh) const {
 RID MeshStorage::_multimesh_get_buffer_rd_rid(RID p_multimesh) const {
 	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
 	ERR_FAIL_NULL_V(multimesh, RID());
+	if (multimesh->buffer_pending) {
+		_multimesh_create_buffer(multimesh);
+	}
 	return multimesh->buffer;
 }
 
 Vector<float> MeshStorage::_multimesh_get_buffer(RID p_multimesh) const {
 	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
 	ERR_FAIL_NULL_V(multimesh, Vector<float>());
-	if (multimesh->buffer.is_null()) {
+	if (multimesh->buffer.is_null() && !multimesh->buffer_pending) {
 		return Vector<float>();
 	} else {
 		Vector<float> ret;
@@ -2284,6 +2316,8 @@ Vector<float> MeshStorage::_multimesh_get_buffer(RID p_multimesh) const {
 		if (multimesh->data_cache.size()) {
 			const uint8_t *r = (uint8_t *)multimesh->data_cache.ptr() + multimesh->motion_vectors_current_offset * multimesh->stride_cache * sizeof(float);
 			memcpy(w, r, ret.size() * sizeof(float));
+		} else if (multimesh->buffer_pending) {
+			memset(w, 0, ret.size() * sizeof(float));
 		} else {
 			Vector<uint8_t> buffer = RD::get_singleton()->buffer_get_data(multimesh->buffer);
 			const uint8_t *r = buffer.ptr() + multimesh->motion_vectors_current_offset * multimesh->stride_cache * sizeof(float);
@@ -2379,7 +2413,9 @@ void MeshStorage::_update_dirty_multimeshes() {
 				uint32_t visible_region_count = visible_instances == 0 ? 0 : Math::division_round_up(visible_instances, (uint32_t)MULTIMESH_DIRTY_REGION_SIZE);
 
 				uint32_t region_size = multimesh->stride_cache * MULTIMESH_DIRTY_REGION_SIZE * sizeof(float);
-				if (total_dirty_regions > 32 || total_dirty_regions > visible_region_count / 2) {
+				if (multimesh->buffer_pending) {
+					// Advance dirty history and bounds below, even before the first upload.
+				} else if (total_dirty_regions > 32 || total_dirty_regions > visible_region_count / 2) {
 					//if there too many dirty regions, or represent the majority of regions, just copy all, else transfer cost piles up too much
 					RD::get_singleton()->buffer_update(multimesh->buffer, buffer_offset * sizeof(float), MIN(visible_region_count * region_size, multimesh->instances * (uint32_t)multimesh->stride_cache * (uint32_t)sizeof(float)), data);
 				} else {

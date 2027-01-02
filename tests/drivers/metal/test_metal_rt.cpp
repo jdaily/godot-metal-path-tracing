@@ -37,6 +37,7 @@ TEST_FORCE_LINK(test_metal_rt)
 #include "drivers/metal/metal_objects_shared.h"
 #include "drivers/metal/metal_rt_availability.h"
 #include "drivers/metal/metal_rt_geometry.h"
+#include "drivers/metal/pixel_formats.h"
 
 #include <limits>
 
@@ -263,6 +264,32 @@ TEST_CASE("[MetalRT] Packs and validates TLAS instance records") {
 	instance.blas = RDD::AccelerationStructureID(&blas);
 	instance.flags.set_flag(RDD::ACCELERATION_STRUCTURE_INSTANCE_FORCE_NO_OPAQUE_BIT);
 	CHECK_FALSE(metal_instance.write(instance));
+}
+
+TEST_CASE("[MetalRT] Linear and sRGB aliases preserve the component layout") {
+	NS::SharedPtr<MTL::Device> device = NS::TransferPtr(MTL::CreateSystemDefaultDevice());
+	REQUIRE(device);
+	MetalDeviceProperties properties(device.get());
+	PixelFormats formats(device.get(), properties.features);
+	Vector<RDC::DataFormat> views = { RDC::DATA_FORMAT_R8G8B8A8_UNORM, RDC::DATA_FORMAT_R8G8B8A8_SRGB };
+	CHECK_FALSE(formats.needsPixelFormatView(MTL::PixelFormatRGBA8Unorm, views));
+	CHECK_FALSE(formats.needsPixelFormatView(MTL::PixelFormatRGBA8Unorm_sRGB, views));
+	CHECK(formats.needsPixelFormatView(MTL::PixelFormatBGRA8Unorm, views));
+	views.push_back(RDC::DATA_FORMAT_R32_UINT);
+	CHECK(formats.needsPixelFormatView(MTL::PixelFormatRGBA8Unorm, views));
+	CHECK(formats.needsPixelFormatView(MTL::PixelFormatRGBA8Unorm_sRGB, views));
+	CHECK(formats.needsPixelFormatView(MTL::PixelFormatInvalid, views));
+	views = { RDC::DATA_FORMAT_B8G8R8A8_UNORM, RDC::DATA_FORMAT_B8G8R8A8_SRGB };
+	CHECK_FALSE(formats.needsPixelFormatView(MTL::PixelFormatBGRA8Unorm, views));
+	views.push_back(RDC::DATA_FORMAT_MAX);
+	CHECK(formats.needsPixelFormatView(MTL::PixelFormatBGRA8Unorm, views));
+	if (properties.features.supportsBCTextureCompression) {
+		views = { RDC::DATA_FORMAT_BC1_RGB_UNORM_BLOCK, RDC::DATA_FORMAT_BC1_RGB_SRGB_BLOCK };
+		CHECK_FALSE(formats.needsPixelFormatView(formats.getMTLPixelFormat(views[0]), views));
+		CHECK_FALSE(formats.needsPixelFormatView(formats.getMTLPixelFormat(views[1]), views));
+		views.push_back(RDC::DATA_FORMAT_BC3_UNORM_BLOCK);
+		CHECK(formats.needsPixelFormatView(formats.getMTLPixelFormat(views[0]), views));
+	}
 }
 
 TEST_CASE("[MetalRT] Only static BLAS builds can retire scratch with their frame") {

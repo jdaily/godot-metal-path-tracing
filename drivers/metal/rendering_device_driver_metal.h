@@ -289,6 +289,7 @@ public:
 		// True for texture_create_from_extension imports (needs explicit
 		// residency in Metal 3 barriers mode; see encode_imported_resources).
 		bool imported = false;
+		SafeFlag ray_texture_seen;
 	};
 
 	virtual TextureID texture_create(const TextureFormat &p_format, const TextureView &p_view) override final;

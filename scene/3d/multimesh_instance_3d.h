@@ -42,6 +42,7 @@ class MultiMeshInstance3D : public GeometryInstance3D {
 	GDCLASS(MultiMeshInstance3D, GeometryInstance3D);
 
 	Ref<MultiMesh> multimesh;
+	Vector<Ref<Material>> surface_override_materials;
 
 	void _refresh_interpolated();
 
@@ -53,6 +54,9 @@ protected:
 public:
 	void set_multimesh(const Ref<MultiMesh> &p_multimesh);
 	Ref<MultiMesh> get_multimesh() const;
+
+	void set_surface_override_material(int p_surface, const Ref<Material> &p_material);
+	Ref<Material> get_surface_override_material(int p_surface) const;
 
 	Array get_meshes() const;
 

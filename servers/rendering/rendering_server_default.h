@@ -769,6 +769,7 @@ public:
 
 	FUNC2(viewport_set_update_mode, RID, RSE::ViewportUpdateMode)
 	FUNC1RC(RSE::ViewportUpdateMode, viewport_get_update_mode, RID)
+	FUNC1(viewport_release_render_buffers, RID)
 
 	FUNC1RC(RID, viewport_get_render_target, RID)
 	FUNC1RC(RID, viewport_get_texture, RID)

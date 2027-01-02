@@ -57,6 +57,7 @@
 #include "drivers/metal/rendering_shader_container_metal.h"
 
 #include <algorithm>
+#include <dispatch/dispatch.h>
 
 using namespace MTL3;
 
@@ -2702,6 +2703,112 @@ void MDCommandBuffer::_bind_uniforms_direct(MDUniformSet *p_set, MDShader *p_sha
 	}
 }
 
+// Start wiring the next ray table while the GPU builds acceleration structures.
+// Normal encoder declarations still handle residency and hazards.
+struct MDTexturePrefetch {
+	NS::SharedPtr<MTL::ResidencySet> resident;
+	LocalVector<NS::SharedPtr<MTL::Texture>> textures;
+	uint64_t bytes = 0;
+	uint64_t queued = 0;
+	uint64_t started = 0;
+	uint64_t returned = 0;
+	uint64_t completed = 0;
+
+	~MDTexturePrefetch() {
+		if (resident) {
+			if (__builtin_available(macOS 15.0, iOS 18.0, tvOS 18.0, visionOS 2.0, *)) {
+				resident->endResidency();
+			}
+		}
+		// Only the last owner reads both the worker and completion timestamps.
+		if (queued) {
+			fprintf(stderr, "METAL_RT_PREFETCH count=%u bytes=%llu queue_ns=%llu request_ns=%llu-%llu complete_ns=%llu end_ns=%llu\n",
+					textures.size(), bytes, queued, started, returned, completed, clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
+		}
+	}
+
+	void request() {
+		if (__builtin_available(macOS 15.0, iOS 18.0, tvOS 18.0, visionOS 2.0, *)) {
+			auto desc = NS::TransferPtr(MTL::ResidencySetDescriptor::alloc()->init());
+			desc->setInitialCapacity(textures.size());
+			desc->setLabel(MTLSTR("Ray texture prefetch"));
+			NS::Error *error = nullptr;
+			resident = NS::TransferPtr(textures[0]->device()->newResidencySet(desc.get(), &error));
+			if (!resident) {
+				return;
+			}
+			for (const auto &texture : textures) {
+				resident->addAllocation(texture.get());
+			}
+			resident->commit();
+			started = queued ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0;
+			resident->requestResidency();
+			returned = queued ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0;
+		}
+	}
+};
+
+static void _prefetch_ray_textures(const MDUniformSet *p_set, const UniformSet &p_layout, MTL::CommandBuffer *p_commands) {
+	// Claim each view on first use, even when a table is too small. An update
+	// to one material should not cause us to pin the entire table again.
+	HashSet<MTL::Texture *> roots;
+	uint64_t bytes = 0;
+	for (uint32_t i = 0; i < MIN(p_set->uniforms.size(), p_layout.uniforms.size()); i++) {
+		const RDD::BoundUniform &uniform = p_set->uniforms[i];
+		if (uniform.type != RDD::UNIFORM_TYPE_TEXTURE || p_layout.uniforms[i].arrayLength != RenderingShaderContainerMetal::UniformData::UNBOUNDED_ARRAY_LENGTH) {
+			continue;
+		}
+		for (const auto &id : uniform.ids) {
+			RDM::TextureInfo *info = rid::get<RDM::TextureInfo>(id);
+			if (info->imported || info->rasterization_rate_map || !info->ray_texture_seen.set_if_clear()) {
+				continue;
+			}
+			MTL::Texture *root = info->texture.get();
+			while (root->parentTexture()) {
+				root = root->parentTexture();
+			}
+			if (root->storageMode() != MTL::StorageModePrivate || root->heap() || root->buffer() || (root->usage() & MTL::TextureUsageShaderWrite) || roots.has(root)) {
+				continue;
+			}
+			roots.insert(root);
+			bytes += root->allocatedSize();
+		}
+	}
+	// Small updates have little work to overlap with the residency request.
+	constexpr uint64_t MIN_PREFETCH_BYTES = 512ULL * 1024 * 1024;
+	if (bytes < MIN_PREFETCH_BYTES) {
+		return;
+	}
+
+	auto batch = std::make_shared<MDTexturePrefetch>();
+	batch->textures.reserve(roots.size());
+	for (MTL::Texture *root : roots) {
+		batch->textures.push_back(NS::RetainPtr(root));
+	}
+	static const bool profile = OS::get_singleton()->get_environment("GODOT_MTL_RT_TEXTURE_TIMES") == "1";
+	if (profile) {
+		batch->bytes = bytes;
+		batch->queued = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+	}
+
+	// A command buffer with unretained references can complete while the
+	// worker is still in Metal. Both must release their reference before
+	// ending residency. A late worker skips a batch that has already retired.
+	p_commands->addCompletedHandler([batch](MTL::CommandBuffer *) {
+		if (batch->queued) {
+			batch->completed = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+		}
+	});
+	std::weak_ptr<MDTexturePrefetch> weak = batch;
+	dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+		if (auto pending = weak.lock()) {
+			NS::AutoreleasePool *pool = NS::AutoreleasePool::alloc()->init();
+			pending->request();
+			pool->release();
+		}
+	});
+}
+
 void MDCommandBuffer::_bind_uniforms_argument_buffers_compute(MDUniformSet *p_set, MDShader *p_shader, uint32_t p_set_index, uint32_t p_dynamic_offsets) {
 	DEV_ASSERT(p_shader->uses_argument_buffers);
 	DEV_ASSERT(compute.encoder);
@@ -2736,6 +2843,10 @@ void MDCommandBuffer::_bind_uniforms_argument_buffers_compute(MDUniformSet *p_se
 	const UniformSet &shader_set = p_shader->sets[p_set_index];
 	if (!shader_set.active_stages.has_flag(RDD::SHADER_STAGE_COMPUTE_BIT)) {
 		return;
+	}
+
+	if (p_set->ray_texture_prefetch_pending.is_set() && compute.pipeline->type == MDPipelineType::Raytracing && p_set->ray_texture_prefetch_pending.clear_if_set()) {
+		_prefetch_ray_textures(p_set, shader_set, command_buffer());
 	}
 
 	// Check if this set has dynamic uniforms.

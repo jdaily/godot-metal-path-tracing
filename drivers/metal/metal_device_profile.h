@@ -115,7 +115,10 @@ struct MetalDeviceProfile {
 		uint32_t msl_version = 0;
 		bool use_argument_buffers = false;
 		bool simdPermute = false;
+		// HeaderData stores this structure verbatim in the shader cache.
+		uint16_t reserved = 0;
 	};
+	static_assert(sizeof(Features) == 8, "Keep the Metal shader cache layout stable.");
 
 	Platform platform = Platform::macOS;
 	GPU gpu = GPU::Apple4;

@@ -572,8 +572,7 @@ RDD::TextureID RenderingDeviceDriverMetal::texture_create(const TextureFormat &p
 		// Covered by blits.
 	}
 
-	// Create texture views with a different component layout.
-	if (!p_format.shareable_formats.is_empty()) {
+	if (!p_format.shareable_formats.is_empty() && formats.needsPixelFormatView(desc->pixelFormat(), p_format.shareable_formats)) {
 		usage |= MTL::TextureUsagePixelFormatView;
 	}
 
@@ -1736,6 +1735,10 @@ RDD::UniformSetID RenderingDeviceDriverMetal::uniform_set_create(VectorView<Boun
 #undef ADD_USAGE
 
 		if (shader_set.has_unbounded_array) {
+			static const bool prefetch = OS::get_singleton()->get_environment("GODOT_MTL_RT_TEXTURE_PREFETCH") == "1";
+			if (prefetch && sync_mode == HazardTracking && device_properties->features.supports_residency_sets && device->hasUnifiedMemory()) {
+				set->ray_texture_prefetch_pending.set();
+			}
 			static const bool profile_textures = OS::get_singleton()->get_environment("GODOT_MTL_RT_TEXTURE_TIMES") == "1";
 			if (profile_textures) {
 				// An sRGB view and a linear view can name one allocation.

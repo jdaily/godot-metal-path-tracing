@@ -794,6 +794,12 @@ void ShaderRD::_compile_version_end(Version *p_version, int p_group) {
 	}
 #endif
 
+	// The device owns the live shaders and any cache write has finished.
+	// Other groups may still be compiling into their own slots.
+	for (int variant_id : group_to_variant_map[p_group]) {
+		p_version->variant_data.write[variant_id].clear();
+	}
+
 	p_version->valid = true;
 }
 

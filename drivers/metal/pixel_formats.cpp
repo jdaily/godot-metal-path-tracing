@@ -157,6 +157,21 @@ MTL::PixelFormat PixelFormats::getMTLPixelFormat(DataFormat p_format) {
 	return mtlPixFmt;
 }
 
+bool PixelFormats::needsPixelFormatView(MTL::PixelFormat p_format, const Vector<DataFormat> &p_views) {
+	// Metal permits linear/sRGB views and swizzles without PixelFormatView.
+	// Requesting it unnecessarily can prevent lossless texture compression.
+	const MTL::PixelFormat linear = getMTLPixelFormatDesc(p_format).mtlPixelFormatLinear;
+	for (DataFormat view : p_views) {
+		if (linear == MTL::PixelFormatInvalid || uint32_t(view) >= uint32_t(RDC::DATA_FORMAT_MAX)) {
+			return true;
+		}
+		if (getMTLPixelFormatDesc(getMTLPixelFormat(view)).mtlPixelFormatLinear != linear) {
+			return true;
+		}
+	}
+	return false;
+}
+
 RDC::DataFormat PixelFormats::getDataFormat(MTL::PixelFormat p_format) {
 	return getMTLPixelFormatDesc(p_format).dataFormat;
 }

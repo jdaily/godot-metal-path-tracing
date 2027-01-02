@@ -61,6 +61,97 @@ producing per-frame garbage alpha tests, missing cutout holes, corrupted
 textures after pipeline swaps, and eventual GPU faults that hang
 `waitUntilCompleted`.
 
+## Compiled shader lifetime
+
+`ShaderRD` uses the same temporary variant byte arrays for shader creation
+and for a possible cache write after the group finishes. The group releases
+these arrays after validation and any required write. Other groups in the
+same version may still be loading or compiling. Keep their slots intact,
+including when a cached variant requires recompilation. Check the cold and
+reload captures and the in-process material edit with the stages below.
+
+## Texture residency at the first ray dispatch
+
+Linear/sRGB aliases and component swizzles keep the parent texture's layout.
+The Metal driver omits `MTLTextureUsagePixelFormatView` for those lists,
+following [Metal's usage reference](https://developer.apple.com/documentation/metal/mtltextureusage/pixelformatview).
+Mixed layouts and unknown formats still request it. The texture data, mip
+chain, shader and sampler stay unchanged.
+
+`GODOT_MTL_RT_TEXTURE_PREFETCH=1` optionally overlaps an early residency
+request with acceleration structure builds. This needs native hazard tracking
+(`GODOT_MTL_SYNC_MODE=none`), unified memory and residency set support.
+It is off by default. It can shorten the first submission while temporarily
+raising wired memory. The normal encoder resource declarations always run.
+
+The first active Metal 3 ray bind checks unbounded texture arrays for newly
+seen views. The worker only requests standalone private roots. It excludes
+imported, heap-backed, buffer-backed and shader-writable resources. Views
+of the same parent share one entry in the batch. The current 512 MiB minimum
+excludes small table edits and the measured overview. A view counts as seen
+even when the batch is too small. This is a workload heuristic.
+
+The completion handler and a running worker share ownership. The last owner
+ends the request and releases the textures. If the command buffer already
+retired before the worker obtained a reference, no request is needed.
+`GODOT_MTL_RT_TEXTURE_TIMES=1` reports one `METAL_RT_PREFETCH` record per
+retired batch. All timestamps use uptime nanoseconds. The request interval
+can end before or after the completion callback. A zero interval means the
+worker made no request. Allocation bytes are not physical page traffic.
+
+From the engine root, run the small format check and the optional large
+two-view exercise on a Mac with enough memory for two 512 MiB images.
+
+```sh
+MTL_DEBUG_LAYER=1 GODOT_MTL_SYNC_MODE=none \
+  bin/godot.macos.editor.arm64 --path tests/metal_rt/editor --rendering-driver metal \
+  --resolution 256x256 -s res://scripts/check_texture_views.gd
+
+MTL_DEBUG_LAYER=1 GODOT_MTL_SYNC_MODE=none GODOT_MRT_FIXED_SAMPLE=1 \
+  GODOT_MTL_RT_VIEW_TEXTURES=1 GODOT_MTL_RT_TEXTURE_TIMES=1 GODOT_MTL_RT_TEXTURE_PREFETCH=1 \
+  bin/godot.macos.editor.arm64 --verbose --path tests/metal_rt/editor \
+  --rendering-driver metal --rendering-method forward_plus --resolution 512x512 \
+  --quit-after 160 -s res://scripts/check_view_textures.gd -- --large-textures
+```
+
+Expect both format directions to pass and four matching viewport comparisons.
+On the eligible large run, check for a request and a release after both the
+worker and GPU. Repeat without `--large-textures` and separately with
+`GODOT_MTL_RT_TEXTURE_PREFETCH=0`. Neither control should request a batch.
+
+## Retaining an offscreen picture
+
+For a one-shot offscreen capture, the resolved viewport texture can stay
+bound to materials while the renderer drops the intermediate 3D buffers.
+Call this only if the next draw can start without temporal history. Wait
+for the draw to finish before requesting release.
+
+```gdscript
+view.render_target_update_mode = SubViewport.UPDATE_ONCE
+await RenderingServer.frame_post_draw
+RenderingServer.viewport_release_render_buffers(view.get_viewport_rid())
+```
+
+The render thread ignores the request if an update is still enabled, the
+viewport is attached to a screen or it uses XR. Multiple releases are safe.
+The next 3D draw allocates fresh buffers, including any ray tracing
+resources. Repeatedly freeing buffers for a frequently drawn view can add
+allocation cost. Active views and callers that rely on accumulation should
+keep them. This API is independent of Metal texture prefetch.
+
+The fixture compares HDR readbacks before and after release, checks retained
+texture identity, changes the material and returns to the first image. It
+also exercises a resize and a transparent background. Run both variants.
+
+```sh
+for mode in raster trace
+do
+  MTL_DEBUG_LAYER=1 MTL_SHADER_VALIDATION=1 GODOT_MRT_FIXED_SAMPLE=1 GODOT_MTL_SYNC_MODE=none \
+    bin/godot.macos.editor.arm64 --path tests/metal_rt --rendering-driver metal \
+    --rendering-method forward_plus --resolution 320x320 -s res://viewport_buffers.gd -- "--$mode" || exit 1
+done
+```
+
 ## Ray flags
 
 `trace_material` keeps `RT_RAY_FLAGS` (back-face culling) so the compute lane
@@ -102,11 +193,21 @@ changes shader source, uniforms, and alpha threshold in-process; records
 beauty and Material ID views; and includes a helper-function shader that must
 be excluded.
 
+The editor test project imports its two SVG material maps with the same
+compression and mipmap settings that 3D detection would otherwise request
+while the scene is open. For an empty project cache, run the import with the
+Metal driver used by the test. The headless texture encoder produced different
+compressed blocks on the test Mac. An import can also populate shader caches.
+To measure a cold shader run, use a disposable project and set its generated
+shader cache aside after import. Keep the imported textures and compare the
+original beauty and Material ID captures with the unchanged verifier.
+
 Run the focused unit tests and the automated E2 stage with:
 
 ```bash
 ./bin/godot.macos.editor.arm64 --test '--test-case=*[MetalRT]*' --force-colors
 
+./bin/godot.macos.editor.arm64 --path tests/metal_rt/editor --rendering-driver metal --import
 python3 tests/metal_rt/run_mac_rt_tests.py --stage material-scene \
   --binary bin/godot.macos.editor.arm64
 ```

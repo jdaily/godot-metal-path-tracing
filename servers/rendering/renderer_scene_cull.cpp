@@ -1066,11 +1066,26 @@ void RendererSceneCull::instance_set_surface_override_material(RID p_instance, i
 	if (instance->base_type == RSE::INSTANCE_MESH) {
 		//may not have been updated yet, may also have not been set yet. When updated will be correcte, worst case
 		instance->materials.resize(MAX(p_surface + 1, RSG::mesh_storage->mesh_get_surface_count(instance->base)));
+	} else if (instance->base_type == RSE::INSTANCE_MULTIMESH) {
+		// Allocate only the slots that have overrides. The mesh can be
+		// swapped without changing the MultiMesh or the instance RID.
+		ERR_FAIL_INDEX(p_surface, RSE::MAX_MESH_SURFACES);
+		if (p_surface >= instance->materials.size()) {
+			if (p_material.is_null()) {
+				return;
+			}
+			instance->materials.resize(p_surface + 1);
+		}
 	}
 
 	ERR_FAIL_INDEX(p_surface, instance->materials.size());
 
 	instance->materials.write[p_surface] = p_material;
+	if (instance->base_type == RSE::INSTANCE_MULTIMESH && p_material.is_null()) {
+		while (!instance->materials.is_empty() && instance->materials[instance->materials.size() - 1].is_null()) {
+			instance->materials.resize(instance->materials.size() - 1);
+		}
+	}
 
 	_instance_queue_update(instance, false, true);
 }
@@ -4378,7 +4393,7 @@ void RendererSceneCull::_update_dirty_instance(Instance *p_instance) const {
 
 						int sc = RSG::mesh_storage->mesh_get_surface_count(mesh);
 						for (int i = 0; i < sc; i++) {
-							RID mat = RSG::mesh_storage->mesh_surface_get_material(mesh, i);
+							RID mat = (i < p_instance->materials.size() && p_instance->materials[i].is_valid()) ? p_instance->materials[i] : RSG::mesh_storage->mesh_surface_get_material(mesh, i);
 
 							if (!mat.is_valid()) {
 								cast_shadows = true;

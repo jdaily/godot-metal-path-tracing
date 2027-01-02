@@ -34,9 +34,7 @@
 #include "core/math/vector2i.h"
 #include "core/string/ustring.h"
 #include "core/templates/hash_map.h"
-#include "core/templates/hash_set.h"
-#include "core/templates/list.h"
-#include "core/templates/pair.h"
+#include "core/templates/local_vector.h"
 #include "core/templates/rid.h"
 #include "core/variant/callable.h"
 #include "servers/rendering/rendering_device_enums.h"
@@ -70,7 +68,11 @@ public:
 
 private:
 	friend class DependencyTracker;
-	HashMap<DependencyTracker *, uint32_t> instances;
+	struct TrackerEntry {
+		uint32_t version = 0;
+		uint32_t index = UINT32_MAX;
+	};
+	HashMap<DependencyTracker *, TrackerEntry> instances;
 };
 
 class DependencyTracker {
@@ -86,36 +88,32 @@ public:
 		instance_version++;
 	}
 
-	void update_dependency(Dependency *p_dependency) { //called internally, can't be used directly, use update functions in Storage
-		dependencies.insert(p_dependency);
-		p_dependency->instances[this] = instance_version;
+	void update_dependency(Dependency *p_dependency) { // Called by the storage update functions.
+		// The reverse map already identifies each unique link. Store its
+		// position here so each small tracker needs only an array of pointers.
+		Dependency::TrackerEntry &entry = p_dependency->instances[this];
+		if (entry.index == UINT32_MAX) {
+			entry.index = dependencies.size();
+			dependencies.push_back(p_dependency);
+		}
+		entry.version = instance_version;
 	}
 
-	void update_end() { //call after updating dependencies
-		List<Pair<Dependency *, DependencyTracker *>> to_clean_up;
-
-		for (Dependency *E : dependencies) {
-			Dependency *dep = E;
-			HashMap<DependencyTracker *, uint32_t>::Iterator F = dep->instances.find(this);
-			ERR_CONTINUE(!F);
-			if (F->value != instance_version) {
-				Pair<Dependency *, DependencyTracker *> p;
-				p.first = dep;
-				p.second = F->key;
-				to_clean_up.push_back(p);
+	void update_end() { // Call after updating dependencies.
+		// Walk backwards so a swap can only move an already checked link.
+		for (uint32_t i = dependencies.size(); i > 0; --i) {
+			Dependency *dep = dependencies[i - 1];
+			const Dependency::TrackerEntry &entry = dep->instances.get(this);
+			DEV_ASSERT(entry.index == i - 1);
+			if (entry.version != instance_version) {
+				dep->instances.erase(this);
+				_remove_dependency(i - 1);
 			}
-		}
-
-		while (to_clean_up.size()) {
-			to_clean_up.front()->get().first->instances.erase(to_clean_up.front()->get().second);
-			dependencies.erase(to_clean_up.front()->get().first);
-			to_clean_up.pop_front();
 		}
 	}
 
 	void clear() { // clear all dependencies
-		for (Dependency *E : dependencies) {
-			Dependency *dep = E;
+		for (Dependency *dep : dependencies) {
 			dep->instances.erase(this);
 		}
 		dependencies.clear();
@@ -126,7 +124,14 @@ public:
 private:
 	friend class Dependency;
 	uint32_t instance_version = 0;
-	HashSet<Dependency *> dependencies;
+	LocalVector<Dependency *> dependencies;
+
+	void _remove_dependency(uint32_t p_index) {
+		dependencies.remove_at_unordered(p_index);
+		if (p_index < dependencies.size()) {
+			dependencies[p_index]->instances.get(this).index = p_index;
+		}
+	}
 };
 
 class RendererUtilities {

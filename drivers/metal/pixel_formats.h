@@ -302,6 +302,9 @@ public:
 	 */
 	MTL::PixelFormat getMTLPixelFormat(DataFormat p_format);
 
+	/** Whether any declared view requires MTLTextureUsagePixelFormatView. */
+	bool needsPixelFormatView(MTL::PixelFormat p_format, const Vector<DataFormat> &p_views);
+
 	/**
 	 * Returns the DataFormat corresponding to the specified Metal MTL::PixelFormat,
 	 * or returns DATA_FORMAT_MAX if no corresponding DataFormat exists.
